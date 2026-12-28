@@ -1,0 +1,47 @@
+/// Tests for the XML output escaping helpers.
+namespace sangue.syndication
+
+priv fn text_of(s: str) -> str {
+    let out: str = std.text.with_capacity(32u64)
+    push_text(mut out, s)
+    out
+}
+
+priv fn attr_of(s: str) -> str {
+    let out: str = std.text.with_capacity(32u64)
+    push_attr(mut out, s)
+    out
+}
+
+test "escapes markup characters in text" {
+    assert text_of("a & b <c> d") == "a &amp; b &lt;c&gt; d"
+    assert text_of("plain") == "plain"
+    assert text_of("]]>") == "]]&gt;"
+}
+
+test "escapes CR and keeps tab and LF in text" {
+    assert text_of("a\r\nb\tc") == "a&#13;\nb\tc"
+}
+
+test "drops characters XML 1.0 forbids" {
+    assert text_of("a\u{0}b") == "ab"
+    assert text_of("a\u{1}\u{8}\u{B}\u{C}\u{1F}b") == "ab"
+    assert text_of("keep\u{9}\n\r") == "keep\t\n&#13;"
+}
+
+test "escapes quotes and whitespace controls in attributes" {
+    assert attr_of("say \"hi\" & <go>") == "say &quot;hi&quot; &amp; &lt;go&gt;"
+    assert attr_of("a\tb\nc\rd") == "a&#9;b&#10;c&#13;d"
+    assert attr_of("a\u{0}b") == "ab"
+}
+
+test "keeps non-ASCII text intact" {
+    assert text_of("caf\u{E9} \u{4E2D}\u{6587}") == "caf\u{E9} \u{4E2D}\u{6587}"
+    assert attr_of("\u{1F600}") == "\u{1F600}"
+}
+
+test "push_element_text writes a text element" {
+    let out: str = std.text.with_capacity(32u64)
+    push_element_text(mut out, "title", "A & B")
+    assert out == "<title>A &amp; B</title>"
+}

@@ -1,0 +1,136 @@
+/// Safe XML output helpers for the RSS and Atom writers: text and attribute
+/// escaping into a `str` buffer, with characters XML 1.0 forbids dropped.
+namespace sangue.syndication
+
+/// Appends `s` to `out` as XML character data.
+///
+/// `&`, `<` and `>` are escaped; CR is written as `&#13;` so a parser keeps
+/// it instead of normalizing it to LF; tab and LF stay literal. Characters
+/// XML 1.0 does not allow (control characters below U+0020 other than tab,
+/// LF and CR, and U+FFFE/U+FFFF) are dropped so the output is always
+/// well-formed.
+priv fn push_text(mut out: str, s: str) {
+    for c in s.chars() {
+        if c == 0x26u32 {
+            out.push("&amp;")
+        } else if c == 0x3Cu32 {
+            out.push("&lt;")
+        } else if c == 0x3Eu32 {
+            out.push("&gt;")
+        } else if c == 0x0Du32 {
+            out.push("&#13;")
+        } else if c < 0x20u32 {
+            if c == 0x09u32 || c == 0x0Au32 {
+                std.text.push_scalar(mut out, c)
+            }
+        } else if c == 0xFFFEu32 || c == 0xFFFFu32 {
+            // Not an XML 1.0 Char: drop it.
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+}
+
+/// Appends `s` to `out` as an XML attribute value; the caller writes the
+/// enclosing `"` quotes.
+///
+/// `&`, `<`, `>` and `"` are escaped; tab, LF and CR are written as character
+/// references so attribute-value normalization keeps them; characters XML 1.0
+/// does not allow are dropped.
+priv fn push_attr(mut out: str, s: str) {
+    for c in s.chars() {
+        if c == 0x26u32 {
+            out.push("&amp;")
+        } else if c == 0x3Cu32 {
+            out.push("&lt;")
+        } else if c == 0x3Eu32 {
+            out.push("&gt;")
+        } else if c == 0x22u32 {
+            out.push("&quot;")
+        } else if c == 0x09u32 {
+            out.push("&#9;")
+        } else if c == 0x0Au32 {
+            out.push("&#10;")
+        } else if c == 0x0Du32 {
+            out.push("&#13;")
+        } else if c < 0x20u32 {
+            // Not an XML 1.0 Char: drop it.
+        } else if c == 0xFFFEu32 || c == 0xFFFFu32 {
+            // Not an XML 1.0 Char: drop it.
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+}
+
+/// Appends `out` with ` s` escaped as character data, for building element
+/// content inline: `push_element_text(mut out, "title", title)` writes
+/// `<title>...</title>`.
+priv fn push_element_text(mut out: str, name: str, s: str) {
+    out.push("<")
+    out.push(name)
+    out.push(">")
+    push_text(mut out, s)
+    out.push("</")
+    out.push(name)
+    out.push(">")
+}
+
+/// Appends ` attr="value"` when `value` is `.Some`.
+priv fn push_opt_attr(mut out: str, attr: str, value: Option<str>) {
+    if value is .Some(v) {
+        out.push(" ")
+        out.push(attr)
+        out.push("=\"")
+        push_attr(mut out, v)
+        out.push("\"")
+    }
+}
+
+/// Appends ` attr="value"` for an always-present value.
+priv fn push_req_attr(mut out: str, attr: str, value: str) {
+    out.push(" ")
+    out.push(attr)
+    out.push("=\"")
+    push_attr(mut out, value)
+    out.push("\"")
+}
+
+/// Appends ` attr="value"` for an unsigned integer value.
+priv fn push_u64_attr(mut out: str, attr: str, value: u64) {
+    out.push(" ")
+    out.push(attr)
+    out.push("=\"")
+    std.text.push_u64(mut out, value)
+    out.push("\"")
+}
+
+/// Appends a boolean as `true` or `false` text.
+priv fn push_bool(mut out: str, value: bool) {
+    if value {
+        out.push("true")
+    } else {
+        out.push("false")
+    }
+}
+
+/// Whether `s` is a plain XML name (ASCII letter or `_`, then letters, digits,
+/// `_`, `-`, `.`), safe to use as an element name for extension terms.
+priv fn is_element_name(s: str) -> bool {
+    let b: [u8] = s
+    if b.len == 0u64 {
+        return false
+    }
+    for i in 0..b.len {
+        let c: u8 = b[i]
+        let letter: bool = (c >= 0x41u8 && c <= 0x5Au8) || (c >= 0x61u8 && c <= 0x7Au8) || c == 0x5Fu8
+        let ok: bool = letter
+        if i > 0u64 {
+            ok = letter || (c >= 0x30u8 && c <= 0x39u8) || c == 0x2Du8 || c == 0x2Eu8
+        }
+        if !ok {
+            return false
+        }
+    }
+    true
+}

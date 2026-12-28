@@ -1,0 +1,112 @@
+/// Helpers shared by the test files (not a `*_tests.blood` file itself).
+namespace sangue.syndication
+
+/// An RFC 3339 instant as a `Timestamp`.
+priv fn ts_of(rfc3339: str) -> std.time.Timestamp {
+    let r: Result<std.time.Timestamp, std.Malformed> = try std.time.parse_rfc3339(rfc3339)
+    r.ok() ?? std.time.Timestamp { ns: 0 }
+}
+
+/// The `Error` that parsing `src` fails with, or `.None` when it parses.
+priv fn parse_err(src: str) -> Option<Error> {
+    let opts: Options = Options {}
+    parse_err_with(src, opts)
+}
+
+/// The `Error` that parsing `src` with `options` fails with, or `.None`.
+priv fn parse_err_with(src: str, options: Options) -> Option<Error> {
+    try {
+        let _ = parse_with(src, options)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+}
+
+/// The `Error` that parsing `bytes` fails with, or `.None`.
+priv fn parse_bytes_err(bytes: [u8]) -> Option<Error> {
+    try {
+        let _ = parse_bytes(bytes)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+}
+
+/// Whether `err` carries `.LimitExceeded { limit: want }`.
+priv fn is_limit(err: Option<Error>, want: LimitKind) -> bool {
+    if err is .Some(e) {
+        if e.code is .LimitExceeded { limit } {
+            return limit == want
+        }
+    }
+    false
+}
+
+/// Whether `err` carries `.Xml { xml: want }`.
+priv fn is_xml_code(err: Option<Error>, want: sangue.xml.ErrorCode) -> bool {
+    if err is .Some(e) {
+        if e.code is .Xml { xml } {
+            return xml == want
+        }
+    }
+    false
+}
+
+/// Whether `err` carries `.Encoding { xml: want }`.
+priv fn is_encoding_code(err: Option<Error>, want: sangue.xml.ErrorCode) -> bool {
+    if err is .Some(e) {
+        if e.code is .Encoding { xml } {
+            return xml == want
+        }
+    }
+    false
+}
+
+/// Whether `err` carries the unit error code `want` (`.NotAFeed`, ...).
+priv fn is_code(err: Option<Error>, want: ErrorCode) -> bool {
+    if err is .Some(e) {
+        return e.code == want
+    }
+    false
+}
+
+/// Encodes `s`'s bytes as UTF-16 LE or BE, optionally with a BOM.
+priv fn utf16_bytes(s: str, le: bool, bom: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if bom {
+        if le {
+            out.push(0xFFu8)
+            out.push(0xFEu8)
+        } else {
+            out.push(0xFEu8)
+            out.push(0xFFu8)
+        }
+    }
+    let b: [u8] = s
+    let i: u64 = 0u64
+    while i < b.len {
+        let c: u32 = b[i].to_u32()
+        if le {
+            out.push((c & 0xFFu32).to_u8())
+            out.push((c >> 8u32).to_u8())
+        } else {
+            out.push((c >> 8u32).to_u8())
+            out.push((c & 0xFFu32).to_u8())
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// The raw bytes of an ASCII/UTF-8 string.
+priv fn ascii_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let b: [u8] = s
+    let i: u64 = 0u64
+    while i < b.len {
+        out.push(b[i])
+        i += 1u64
+    }
+    out
+}

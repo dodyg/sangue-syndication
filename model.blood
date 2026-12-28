@@ -1,0 +1,434 @@
+/// Unified feed model shared by the RSS 2.0 and Atom 1.0 parsers and writers.
+///
+/// One `Feed` holds both formats: the common fields (title, link, dates,
+/// authors, categories, items) are normalized, while format-specific data
+/// lives in the `rss` and `atom` side structures so nothing is lost on a
+/// round trip. Dates are `std.time.Timestamp` instants (UTC nanoseconds).
+namespace sangue.syndication
+
+/// The feed format of a `Feed` or a write request.
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum Format {
+    Rss
+    Atom
+}
+
+/// How the text of an Atom text construct (or an RSS description) is meant.
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum TextKind {
+    /// Plain text; markup characters are literal.
+    Text
+    /// HTML markup carried as text (escaped in XML), as in `type="html"`
+    /// or an RSS `description`.
+    Html
+    /// An XHTML markup fragment: the inner content of the XHTML `div`,
+    /// without the wrapping `div` element.
+    Xhtml
+}
+
+/// A text construct: a value plus how to read it.
+@derive(Eq, Show)
+pub struct Text {
+    pub value: str
+    pub kind: TextKind
+}
+
+/// Atom `content`, or the RSS `content:encoded` payload.
+@derive(Eq, Show)
+pub struct Content {
+    /// MIME type or Atom text kind (`text`, `html`, `xhtml`). Empty means
+    /// the Atom default, `text`.
+    pub media_type: str
+    /// Inline value (character data, HTML text, or an XHTML fragment).
+    /// Empty when `src` is set.
+    pub value: str
+    /// Out-of-line content URL (Atom `src`).
+    pub src: Option<str>
+}
+
+/// An Atom person construct, or an RSS author parsed from `email (Name)`.
+@derive(Eq, Show)
+pub struct Person {
+    pub name: Option<str>
+    pub email: Option<str>
+    pub uri: Option<str>
+}
+
+/// A category or tag (Atom `category`; RSS `category` with `domain` as `scheme`).
+@derive(Eq, Show)
+pub struct Category {
+    pub term: str
+    pub scheme: Option<str>
+    pub label: Option<str>
+}
+
+/// An Atom link, or an `atom:link` extension inside RSS.
+@derive(Eq, Show)
+pub struct Link {
+    pub href: str
+    /// Link relation; `.None` is Atom's default, `alternate`.
+    pub rel: Option<str>
+    pub mime_type: Option<str>
+    pub hreflang: Option<str>
+    pub title: Option<str>
+    pub length: Option<u64>
+}
+
+/// An RSS `enclosure`, or an Atom link with `rel="enclosure"`.
+@derive(Eq, Show)
+pub struct Enclosure {
+    pub url: str
+    pub mime_type: Option<str>
+    pub length: Option<u64>
+}
+
+/// The RSS channel image, or an Atom logo.
+@derive(Eq, Show)
+pub struct Image {
+    pub url: str
+    pub title: Option<str>
+    pub link: Option<str>
+    pub width: Option<u32>
+    pub height: Option<u32>
+    pub description: Option<str>
+}
+
+/// An Atom generator, or the RSS `generator` text.
+@derive(Eq, Show)
+pub struct Generator {
+    pub name: str
+    pub uri: Option<str>
+    pub version: Option<str>
+}
+
+/// The RSS `cloud` element.
+@derive(Eq, Show)
+pub struct Cloud {
+    pub domain: Option<str>
+    pub port: Option<u32>
+    pub path: Option<str>
+    pub register_procedure: Option<str>
+    pub protocol: Option<str>
+}
+
+/// The RSS `textInput` element.
+@derive(Eq, Show)
+pub struct TextInput {
+    pub title: Option<str>
+    pub description: Option<str>
+    pub name: Option<str>
+    pub link: Option<str>
+}
+
+/// One Dublin Core extension element (`dc:creator`, `dc:subject`, ...),
+/// kept in document order and without deduplication.
+@derive(Eq, Show)
+pub struct DcTerm {
+    pub name: str
+    pub value: str
+}
+
+/// Media RSS content (`media:content`, `media:thumbnail`, `media:group`).
+@derive(Eq, Show)
+pub struct MediaContent {
+    pub url: Option<str>
+    pub mime_type: Option<str>
+    pub medium: Option<str>
+    pub width: Option<u32>
+    pub height: Option<u32>
+    pub duration: Option<u32>
+    pub thumbnail_url: Option<str>
+    pub title: Option<str>
+    pub description: Option<str>
+}
+
+/// iTunes podcast owner.
+@derive(Eq, Show)
+pub struct ITunesOwner {
+    pub name: Option<str>
+    pub email: Option<str>
+}
+
+/// An iTunes podcast category, possibly nested.
+@derive(Eq, Show)
+pub struct ITunesCategory {
+    pub text: str
+    pub children: Vec<ITunesCategory>
+}
+
+/// iTunes podcast extension elements for a feed or an item.
+@derive(Eq, Show)
+pub struct ITunes {
+    pub author: Option<str>
+    pub subtitle: Option<str>
+    pub summary: Option<str>
+    pub image_url: Option<str>
+    pub duration_secs: Option<u32>
+    pub explicit: Option<bool>
+    pub owner: Option<ITunesOwner>
+    pub categories: Vec<ITunesCategory>
+    pub keywords: Vec<str>
+    pub episode: Option<u32>
+    pub season: Option<u32>
+    pub episode_type: Option<str>
+    pub block: Option<bool>
+    pub complete: Option<bool>
+}
+
+/// An RSS `source` element: the name of the source channel and its URL.
+@derive(Eq, Show)
+pub struct RssSource {
+    pub name: str
+    pub url: Option<str>
+}
+
+/// RSS 2.0 channel fields without a unified counterpart.
+@derive(Eq, Show)
+pub struct RssFeedData {
+    /// The `version` attribute of `<rss>`, when present.
+    pub version: Option<str>
+    pub managing_editor: Option<str>
+    pub web_master: Option<str>
+    pub docs: Option<str>
+    pub cloud: Option<Cloud>
+    pub ttl: Option<u32>
+    pub rating: Option<str>
+    pub text_input: Option<TextInput>
+    pub skip_hours: Vec<u8>
+    pub skip_days: Vec<str>
+}
+
+/// RSS 2.0 item fields without a unified counterpart, plus the `guid`
+/// permalink flag (`.None` when the attribute is absent: the RSS default is true).
+@derive(Eq, Show)
+pub struct RssItemData {
+    pub guid_is_permalink: Option<bool>
+    pub comments: Option<str>
+    pub source: Option<RssSource>
+}
+
+/// Atom feed fields not already on `Feed`.
+@derive(Eq, Show)
+pub struct AtomFeedData {
+    pub id: Option<str>
+    pub generator: Option<Generator>
+    pub icon: Option<str>
+    /// The feed element's `xml:base`, if any.
+    pub base: Option<str>
+}
+
+/// An Atom `source` element (a feed's metadata inside an entry).
+@derive(Eq, Show)
+pub struct AtomSource {
+    pub id: Option<str>
+    pub title: Option<Text>
+    pub updated: Option<std.time.Timestamp>
+    pub links: Vec<Link>
+    pub authors: Vec<Person>
+    pub contributors: Vec<Person>
+    pub categories: Vec<Category>
+    pub rights: Option<Text>
+    pub subtitle: Option<Text>
+    pub generator: Option<Generator>
+    pub icon: Option<str>
+    pub logo: Option<str>
+}
+
+/// Atom entry fields not already on `Item`.
+@derive(Eq, Show)
+pub struct AtomEntryData {
+    /// The entry element's `xml:base`, if any.
+    pub base: Option<str>
+    /// The entry element's `xml:lang`, if any.
+    pub lang: Option<str>
+    pub rights: Option<Text>
+    pub source: Option<AtomSource>
+}
+
+/// A feed item (RSS `item`) or entry (Atom `entry`).
+@derive(Eq, Show)
+pub struct Item {
+    /// RSS `guid` text or Atom `id`.
+    pub id: Option<str>
+    pub title: Option<Text>
+    /// RSS `link` or the first Atom `alternate` link.
+    pub link: Option<str>
+    /// RSS `description` (kind `Html`) or Atom `summary`.
+    pub summary: Option<Text>
+    /// Atom `content` or RSS `content:encoded`.
+    pub content: Option<Content>
+    /// RSS `pubDate` or Atom `published`.
+    pub published: Option<std.time.Timestamp>
+    /// Atom `updated`.
+    pub updated: Option<std.time.Timestamp>
+    pub authors: Vec<Person>
+    pub contributors: Vec<Person>
+    pub categories: Vec<Category>
+    pub enclosures: Vec<Enclosure>
+    pub links: Vec<Link>
+    pub media: Vec<MediaContent>
+    pub rss: Option<RssItemData>
+    pub atom: Option<AtomEntryData>
+    pub dublin_core: Vec<DcTerm>
+    pub itunes: Option<ITunes>
+}
+
+/// A parsed RSS 2.0 or Atom 1.0 feed.
+@derive(Eq, Show)
+pub struct Feed {
+    pub format: Format
+    /// RSS channel `title` or Atom feed `title`.
+    pub title: Option<Text>
+    /// RSS channel `description` (kind `Html`) or Atom `subtitle`.
+    pub description: Option<Text>
+    /// RSS channel `link` or the first Atom `alternate` link.
+    pub link: Option<str>
+    /// RSS `lastBuildDate` or Atom feed `updated`.
+    pub updated: Option<std.time.Timestamp>
+    /// RSS channel `pubDate`.
+    pub published: Option<std.time.Timestamp>
+    /// RSS `language` or Atom feed `xml:lang`.
+    pub language: Option<str>
+    /// RSS `copyright` or Atom `rights`.
+    pub copyright: Option<Text>
+    /// RSS channel `image` or Atom `logo`.
+    pub image: Option<Image>
+    pub generator: Option<Generator>
+    pub authors: Vec<Person>
+    pub contributors: Vec<Person>
+    pub categories: Vec<Category>
+    /// Atom links, or `atom:link` elements inside an RSS channel.
+    pub links: Vec<Link>
+    pub items: Vec<Item>
+    pub rss: Option<RssFeedData>
+    pub atom: Option<AtomFeedData>
+    pub dublin_core: Vec<DcTerm>
+    pub itunes: Option<ITunes>
+}
+
+/// A `Feed` with no fields set.
+priv fn empty_feed(format: Format) -> Feed {
+    Feed {
+        format: format
+        title: .None
+        description: .None
+        link: .None
+        updated: .None
+        published: .None
+        language: .None
+        copyright: .None
+        image: .None
+        generator: .None
+        authors: []
+        contributors: []
+        categories: []
+        links: []
+        items: []
+        rss: .None
+        atom: .None
+        dublin_core: []
+        itunes: .None
+    }
+}
+
+/// An `Item` with no fields set.
+priv fn empty_item() -> Item {
+    Item {
+        id: .None
+        title: .None
+        link: .None
+        summary: .None
+        content: .None
+        published: .None
+        updated: .None
+        authors: []
+        contributors: []
+        categories: []
+        enclosures: []
+        links: []
+        media: []
+        rss: .None
+        atom: .None
+        dublin_core: []
+        itunes: .None
+    }
+}
+
+priv fn empty_rss_feed_data(version: Option<str>) -> RssFeedData {
+    RssFeedData {
+        version: version.clone()
+        managing_editor: .None
+        web_master: .None
+        docs: .None
+        cloud: .None
+        ttl: .None
+        rating: .None
+        text_input: .None
+        skip_hours: []
+        skip_days: []
+    }
+}
+
+priv fn empty_rss_item_data() -> RssItemData {
+    RssItemData { guid_is_permalink: .None, comments: .None, source: .None }
+}
+
+priv fn empty_atom_feed_data() -> AtomFeedData {
+    AtomFeedData { id: .None, generator: .None, icon: .None, base: .None }
+}
+
+priv fn empty_atom_entry_data() -> AtomEntryData {
+    AtomEntryData { base: .None, lang: .None, rights: .None, source: .None }
+}
+
+priv fn empty_atom_source() -> AtomSource {
+    AtomSource {
+        id: .None
+        title: .None
+        updated: .None
+        links: []
+        authors: []
+        contributors: []
+        categories: []
+        rights: .None
+        subtitle: .None
+        generator: .None
+        icon: .None
+        logo: .None
+    }
+}
+
+priv fn empty_itunes() -> ITunes {
+    ITunes {
+        author: .None
+        subtitle: .None
+        summary: .None
+        image_url: .None
+        duration_secs: .None
+        explicit: .None
+        owner: .None
+        categories: []
+        keywords: []
+        episode: .None
+        season: .None
+        episode_type: .None
+        block: .None
+        complete: .None
+    }
+}
+
+priv fn empty_media() -> MediaContent {
+    MediaContent {
+        url: .None
+        mime_type: .None
+        medium: .None
+        width: .None
+        height: .None
+        duration: .None
+        thumbnail_url: .None
+        title: .None
+        description: .None
+    }
+}

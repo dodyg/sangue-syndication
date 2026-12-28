@@ -1,0 +1,10 @@
+/// sangue_syndication: a pure-Blood RSS 2.0 and Atom 1.0 (RFC 4287)
+/// parser and writer. Library package (namespace `sangue.syndication`):
+/// no host capabilities, no FFI, no I/O. It parses XML with sangue_xml.
+Package {
+    name: "sangue_syndication"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    deps: [Dep { name: "sangue_xml" }]
+}

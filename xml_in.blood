@@ -1,0 +1,221 @@
+/// Namespace constants and shared XML reading helpers for the feed parsers.
+namespace sangue.syndication
+
+pub const NS_ATOM: str = "http://www.w3.org/2005/Atom"
+pub const NS_ATOM_03: str = "http://purl.org/atom/ns#"
+pub const NS_XHTML: str = "http://www.w3.org/1999/xhtml"
+pub const NS_XML: str = "http://www.w3.org/XML/1998/namespace"
+pub const NS_DC: str = "http://purl.org/dc/elements/1.1/"
+pub const NS_CONTENT: str = "http://purl.org/rss/1.0/modules/content/"
+pub const NS_MEDIA: str = "http://search.yahoo.com/mrss/"
+pub const NS_ITUNES: str = "http://www.itunes.com/dtds/podcast-1.0.dtd"
+
+/// Builds an `Error` positioned at `id` in `doc`.
+priv fn error_at(doc: sangue.xml.Document, id: sangue.xml.NodeId, code: ErrorCode, message: str) -> Error {
+    let p: sangue.xml.Position = doc.position(id)
+    Error { code, offset: p.offset, line: p.line, column: p.column, message: message.clone() }
+}
+
+/// Builds an `Error` for a failure that has no position in the document.
+priv fn error_start(code: ErrorCode, message: str) -> Error {
+    Error { code, offset: 0u64, line: 1u64, column: 1u64, message: message.clone() }
+}
+
+/// Concatenates the direct `Text` children of `id`.
+///
+/// Element, comment and processing-instruction children are skipped, which is
+/// what RSS and Atom text constructs allow. Exceeding `max_field_bytes` fails
+/// with `.LimitExceeded { limit: .FieldBytes }`.
+priv fn element_text(doc: sangue.xml.Document, id: sangue.xml.NodeId, max_field_bytes: u32) -> str fails { Error } {
+    let out: str = std.text.with_capacity(32u64)
+    let cur: Option<sangue.xml.NodeId> = doc.first_child(id)
+    while true {
+        if cur is .Some(c) {
+            if doc.kind(c) is .Text {
+                out.push(doc.value(c))
+            }
+            cur = doc.next_sibling(c)
+        } else {
+            break
+        }
+    }
+    if out.len() > max_field_bytes.to_u64() {
+        fail error_at(doc, id, .LimitExceeded { limit: .FieldBytes }, "field exceeds the max_field_bytes limit")
+    }
+    out
+}
+
+/// `element_text`, trimmed of leading and trailing whitespace.
+priv fn element_text_trimmed(doc: sangue.xml.Document, id: sangue.xml.NodeId, max_field_bytes: u32) -> str fails { Error } {
+    let raw: str = element_text(doc, id, max_field_bytes)?
+    raw.trim()
+}
+
+/// The first element child of `parent` with the given local name and namespace.
+priv fn child_element(doc: sangue.xml.Document, parent: sangue.xml.NodeId, local: str, uri: str) -> Option<sangue.xml.NodeId> {
+    let cur: Option<sangue.xml.NodeId> = doc.first_child(parent)
+    while true {
+        if cur is .Some(c) {
+            if doc.kind(c) is .Element && doc.local_name(c) == local && doc.namespace_uri(c) == uri {
+                return .Some(c)
+            }
+            cur = doc.next_sibling(c)
+        } else {
+            break
+        }
+    }
+    .None
+}
+
+/// The text of the first element child of `parent` with this local name and
+/// namespace, trimmed; `.None` when the element is absent.
+priv fn child_text(doc: sangue.xml.Document, parent: sangue.xml.NodeId, local: str, uri: str, max_field_bytes: u32) -> Option<str> fails { Error } {
+    let found: Option<sangue.xml.NodeId> = child_element(doc, parent, local, uri)
+    if found is .Some(c) {
+        return .Some(element_text_trimmed(doc, c, max_field_bytes)?)
+    }
+    .None
+}
+
+/// Parses an unsigned decimal integer (after trimming); `.None` on any other
+/// text or on overflow.
+priv fn parse_unsigned(s: str) -> Option<u64> {
+    let t: str = s.trim()
+    let b: [u8] = t
+    if b.len == 0u64 {
+        return .None
+    }
+    let v: u64 = 0u64
+    for i in 0..b.len {
+        let c: u8 = b[i]
+        if c < 0x30u8 || c > 0x39u8 {
+            return .None
+        }
+        if v > 1_844_674_407_370_955_161u64 {
+            return .None
+        }
+        v = v * 10u64 + (c - 0x30u8).to_u64()
+    }
+    .Some(v)
+}
+
+/// Parses an unsigned 32-bit decimal integer; `.None` when absent or too large.
+priv fn parse_u32_field(s: str) -> Option<u32> {
+    let v: Option<u64> = parse_unsigned(s)
+    if v is .Some(n) {
+        if n > 4_294_967_295u64 {
+            return .None
+        }
+        return .Some(n.to_u32())
+    }
+    .None
+}
+
+/// Parses `true` or `false` (case-insensitive, trimmed).
+priv fn parse_bool_text(s: str) -> Option<bool> {
+    let t: str = s.trim().lower()
+    if t == "true" {
+        return .Some(true)
+    }
+    if t == "false" {
+        return .Some(false)
+    }
+    .None
+}
+
+/// Trims `s`; `.None` when the result is empty.
+priv fn non_empty_str(s: str) -> Option<str> {
+    let t: str = s.trim()
+    if t == "" {
+        return .None
+    }
+    .Some(t)
+}
+
+/// An optional value that is `.None` when absent, empty, or all whitespace;
+/// a non-empty value is kept as written (no trimming).
+priv fn non_empty(o: Option<str>) -> Option<str> {
+    if o is .Some(v) {
+        if v.trim() == "" {
+            return .None
+        }
+        return .Some(v.clone())
+    }
+    .None
+}
+
+/// `s.find(needle)` as an `Option`.
+priv fn find_opt(s: str, needle: str) -> Option<u64> {
+    let r: Result<u64, std.NotFound> = try s.find(needle)
+    r.ok()
+}
+
+/// The text of an element child parsed as `u32`.
+priv fn child_u32(doc: sangue.xml.Document, parent: sangue.xml.NodeId, local: str, uri: str, max_field_bytes: u32) -> Option<u32> fails { Error } {
+    let text: Option<str> = child_text(doc, parent, local, uri, max_field_bytes)?
+    if text is .Some(v) {
+        return parse_u32_field(v)
+    }
+    .None
+}
+
+/// The no-namespace attribute `local` of element `id`.
+priv fn attr_plain(doc: sangue.xml.Document, id: sangue.xml.NodeId, local: str) -> Option<str> {
+    doc.attr_ns(id, "", local)
+}
+
+/// The `xml:local` attribute of element `id`.
+priv fn attr_xml(doc: sangue.xml.Document, id: sangue.xml.NodeId, local: str) -> Option<str> {
+    doc.attr_ns(id, NS_XML, local)
+}
+
+/// A no-namespace attribute parsed as `u32`.
+priv fn attr_u32(doc: sangue.xml.Document, id: sangue.xml.NodeId, local: str) -> Option<u32> {
+    let raw: Option<str> = attr_plain(doc, id, local)
+    if raw is .Some(v) {
+        return parse_u32_field(v)
+    }
+    .None
+}
+
+/// A no-namespace attribute parsed as `u64`.
+priv fn attr_u64(doc: sangue.xml.Document, id: sangue.xml.NodeId, local: str) -> Option<u64> {
+    let raw: Option<str> = attr_plain(doc, id, local)
+    if raw is .Some(v) {
+        return parse_unsigned(v)
+    }
+    .None
+}
+
+/// Parses an RSS date, failing in `strict` mode when the text is not a date.
+priv fn date_rfc822_or(doc: sangue.xml.Document, id: sangue.xml.NodeId, text: str, strict: bool) -> Option<std.time.Timestamp> fails { Error } {
+    let t: str = text.trim()
+    if t == "" {
+        return .None
+    }
+    let parsed: Option<std.time.Timestamp> = parse_rfc822(t)
+    if parsed is .Some(ts) {
+        return .Some(ts)
+    }
+    if strict {
+        fail error_at(doc, id, .InvalidAttribute, "invalid RSS date: ${t}")
+    }
+    .None
+}
+
+/// Parses an Atom RFC 3339 date, failing in `strict` mode when the text is not one.
+priv fn date_rfc3339_or(doc: sangue.xml.Document, id: sangue.xml.NodeId, text: str, strict: bool) -> Option<std.time.Timestamp> fails { Error } {
+    let t: str = text.trim()
+    if t == "" {
+        return .None
+    }
+    let attempt: Result<std.time.Timestamp, std.Malformed> = try std.time.parse_rfc3339(t)
+    let parsed: Option<std.time.Timestamp> = attempt.ok()
+    if parsed is .Some(ts) {
+        return .Some(ts)
+    }
+    if strict {
+        fail error_at(doc, id, .InvalidAttribute, "invalid Atom date (expected RFC 3339): ${t}")
+    }
+    .None
+}

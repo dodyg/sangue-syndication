@@ -1,0 +1,310 @@
+/// RSS 2.0 parser tests.
+namespace sangue.syndication
+
+priv fn rss_minimal() -> str {
+    r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Example Feed</title>
+    <link>https://example.com/</link>
+    <description>A &lt;b&gt;sample&lt;/b&gt; feed</description>
+  </channel>
+</rss>"#
+}
+
+priv fn rss_full() -> str {
+    r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Full Feed</title>
+    <link>https://example.com/</link>
+    <description>Everything</description>
+    <language>en-us</language>
+    <copyright>Copyright 2026</copyright>
+    <managingEditor>editor@example.com (Ed Itor)</managingEditor>
+    <webMaster>web@example.com</webMaster>
+    <pubDate>Sat, 07 Sep 2002 00:00:01 GMT</pubDate>
+    <lastBuildDate>Sat, 07 Sep 2002 12:00:00 +0200</lastBuildDate>
+    <category domain="news">World</category>
+    <generator>HandWritten 1.0</generator>
+    <docs>https://www.rssboard.org/rss-specification</docs>
+    <cloud domain="rpc.example.com" port="80" path="/RPC2" registerProcedure="pingMe" protocol="soap"/>
+    <ttl>60</ttl>
+    <rating>(PICS-1.1 "http://www.rsac.org/ratingsv01.html" l gen true)</rating>
+    <textInput>
+      <title>Search</title>
+      <description>Search the site</description>
+      <name>q</name>
+      <link>https://example.com/search</link>
+    </textInput>
+    <image>
+      <url>https://example.com/logo.png</url>
+      <title>Example</title>
+      <link>https://example.com/</link>
+      <width>120</width>
+      <height>60</height>
+      <description>The logo</description>
+    </image>
+    <skipHours>
+      <hour>0</hour>
+      <hour>23</hour>
+    </skipHours>
+    <skipDays>
+      <day>Saturday</day>
+      <day>Sunday</day>
+    </skipDays>
+    <item>
+      <title>First &amp; Best</title>
+      <link>https://example.com/1</link>
+      <description>&lt;p&gt;Hello &lt;b&gt;world&lt;/b&gt;&lt;/p&gt;</description>
+      <author>lawyer@boyer.net (Lawyer Boyer)</author>
+      <category domain="tech">Programming</category>
+      <comments>https://example.com/1/comments</comments>
+      <enclosure url="https://example.com/a.mp3" length="12345" type="audio/mpeg"/>
+      <guid isPermaLink="false">tag:example.com,2026:1</guid>
+      <pubDate>Fri, 06 Sep 2002 21:00:01 -0500</pubDate>
+      <source url="https://other.example/feed.xml">Other Feed</source>
+    </item>
+    <item>
+      <title>Second</title>
+      <description>Only a description</description>
+    </item>
+  </channel>
+</rss>"#
+}
+
+test "parses a minimal RSS 2.0 feed" {
+    let feed: Feed = parse(rss_minimal())?
+    assert feed.format is .Rss
+    assert feed.title is .Some(t) && t.value == "Example Feed" && t.kind is .Text
+    assert feed.link is .Some(l) && l == "https://example.com/"
+    assert feed.description is .Some(d) && d.value == "A <b>sample</b> feed" && d.kind is .Html
+    assert feed.items.len() == 0u64
+    assert feed.rss is .Some(r) && r.version is .Some(v) && v == "2.0"
+    assert feed.atom is .None
+}
+
+test "parses full RSS channel metadata" {
+    let feed: Feed = parse(rss_full())?
+    assert feed.language is .Some(v) && v == "en-us"
+    assert feed.copyright is .Some(c) && c.value == "Copyright 2026"
+    assert feed.published is .Some(t) && t == ts_of("2002-09-07T00:00:01Z")
+    assert feed.updated is .Some(t) && t == ts_of("2002-09-07T10:00:00Z")
+    assert feed.categories.len() == 1u64
+    assert feed.categories[0].term == "World"
+    assert feed.categories[0].scheme is .Some(d) && d == "news"
+    assert feed.categories[0].label is .None
+    assert feed.generator is .Some(g) && g.name == "HandWritten 1.0" && g.uri is .None
+    assert feed.image is .Some(img) && img.url == "https://example.com/logo.png"
+    assert feed.image is .Some(img2) && img2.width is .Some(w) && w == 120u32
+    assert feed.image is .Some(img3) && img3.height is .Some(h) && h == 60u32
+    assert feed.image is .Some(img4) && img4.title is .Some(t) && t == "Example"
+    assert feed.rss is .Some(r) && r.managing_editor is .Some(me) && me == "editor@example.com (Ed Itor)"
+    assert feed.rss is .Some(r2) && r2.web_master is .Some(wm) && wm == "web@example.com"
+    assert feed.rss is .Some(r3) && r3.docs is .Some(d) && d == "https://www.rssboard.org/rss-specification"
+    assert feed.rss is .Some(r4) && r4.ttl is .Some(n) && n == 60u32
+    assert feed.rss is .Some(r5) && r5.rating is .Some(v) && v.starts_with("(PICS-1.1")
+    assert feed.rss is .Some(r6) && r6.cloud is .Some(cl) && cl.domain is .Some(d) && d == "rpc.example.com"
+    assert feed.rss is .Some(r7) && r7.cloud is .Some(cl2) && cl2.port is .Some(p) && p == 80u32
+    assert feed.rss is .Some(r8) && r8.text_input is .Some(ti) && ti.name is .Some(n) && n == "q"
+    assert feed.rss is .Some(r9) && r9.skip_hours.len() == 2u64 && r9.skip_hours[1] == 23u8
+    assert feed.rss is .Some(r10) && r10.skip_days.len() == 2u64 && r10.skip_days[0] == "Saturday"
+}
+
+test "parses RSS items" {
+    let feed: Feed = parse(rss_full())?
+    assert feed.items.len() == 2u64
+    let item = feed.items[0]
+    assert item.title is .Some(t) && t.value == "First & Best"
+    assert item.link is .Some(l) && l == "https://example.com/1"
+    assert item.summary is .Some(s) && s.value == "<p>Hello <b>world</b></p>" && s.kind is .Html
+    assert item.authors.len() == 1u64
+    assert item.authors[0].email is .Some(e) && e == "lawyer@boyer.net"
+    assert item.authors[0].name is .Some(n) && n == "Lawyer Boyer"
+    assert item.categories.len() == 1u64
+    assert item.categories[0].term == "Programming"
+    assert item.categories[0].scheme is .Some(d) && d == "tech"
+    assert item.enclosures.len() == 1u64
+    assert item.enclosures[0].url == "https://example.com/a.mp3"
+    assert item.enclosures[0].length is .Some(n2) && n2 == 12345u64
+    assert item.enclosures[0].mime_type is .Some(m) && m == "audio/mpeg"
+    assert item.id is .Some(id) && id == "tag:example.com,2026:1"
+    assert item.published is .Some(p) && p == ts_of("2002-09-07T02:00:01Z")
+    assert item.rss is .Some(r) && r.guid_is_permalink is .Some(false)
+    assert item.rss is .Some(r2) && r2.comments is .Some(c) && c == "https://example.com/1/comments"
+    assert item.rss is .Some(r3) && r3.source is .Some(s) && s.name == "Other Feed"
+    assert item.rss is .Some(r4) && r4.source is .Some(s2) && s2.url is .Some(u) && u == "https://other.example/feed.xml"
+    let second = feed.items[1]
+    assert second.title is .Some(t2) && t2.value == "Second"
+    assert second.summary is .Some(s3) && s3.value == "Only a description"
+    assert second.id is .None
+}
+
+test "parses RSS guid defaults and isPermaLink variants" {
+    let src = r#"<rss version="2.0"><channel><title>T</title><link>L</link><description>D</description>
+        <item><guid>https://example.com/p/1</guid><title>a</title></item>
+        <item><guid isPermaLink="FALSE">opaque-id</guid><title>b</title></item>
+        <item><guid isPermaLink="true">https://example.com/p/3</guid><title>c</title></item>
+        <item><description>no guid</description></item>
+    </channel></rss>"#
+    let feed: Feed = parse(src)?
+    assert feed.items[0].rss is .Some(r0) && r0.guid_is_permalink is .None
+    assert feed.items[1].rss is .Some(r1) && r1.guid_is_permalink is .Some(false)
+    assert feed.items[2].rss is .Some(r2) && r2.guid_is_permalink is .Some(true)
+    assert feed.items[3].id is .None
+}
+
+test "RSS item without title or description is kept in lenient mode" {
+    let src = r#"<rss version="2.0"><channel><title>T</title><link>L</link><description>D</description>
+        <item><link>https://example.com/only-link</link></item>
+    </channel></rss>"#
+    let feed: Feed = parse(src)?
+    assert feed.items.len() == 1u64
+    assert feed.items[0].title is .None
+    assert feed.items[0].summary is .None
+    assert feed.items[0].link is .Some(l) && l == "https://example.com/only-link"
+}
+
+priv fn rss_extensions() -> str {
+    r#"<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"
+        xmlns:dc="http://purl.org/dc/elements/1.1/"
+        xmlns:atom="http://www.w3.org/2005/Atom"
+        xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+        xmlns:media="http://search.yahoo.com/mrss/">
+      <channel>
+        <title>Podcast</title>
+        <link>https://example.com/</link>
+        <description>Shows</description>
+        <atom:link href="https://example.com/feed.xml" rel="self" type="application/rss+xml"/>
+        <dc:creator>Ada</dc:creator>
+        <dc:subject>one</dc:subject>
+        <dc:subject>two</dc:subject>
+        <itunes:author>Ada</itunes:author>
+        <itunes:subtitle>Sub</itunes:subtitle>
+        <itunes:summary>Sum</itunes:summary>
+        <itunes:image href="https://example.com/art.jpg"/>
+        <itunes:explicit>clean</itunes:explicit>
+        <itunes:owner>
+          <itunes:name>Owner Name</itunes:name>
+          <itunes:email>owner@example.com</itunes:email>
+        </itunes:owner>
+        <itunes:category text="Technology">
+          <itunes:category text="Software"/>
+        </itunes:category>
+        <itunes:category text="Society &amp; Culture"/>
+        <itunes:keywords>rss, atom, feeds</itunes:keywords>
+        <itunes:block>no</itunes:block>
+        <item>
+          <title>Episode 1</title>
+          <link>https://example.com/ep1</link>
+          <description>Short</description>
+          <content:encoded><![CDATA[<p>Full <em>content</em></p>]]></content:encoded>
+          <dc:creator>Grace</dc:creator>
+          <itunes:duration>1:02:03</itunes:duration>
+          <itunes:episode>7</itunes:episode>
+          <itunes:season>2</itunes:season>
+          <itunes:episodeType>bonus</itunes:episodeType>
+          <itunes:explicit>yes</itunes:explicit>
+          <itunes:complete>true</itunes:complete>
+          <media:group>
+            <media:title>Group Title</media:title>
+            <media:content url="https://example.com/v.mp4" type="video/mp4" medium="video" width="640" height="360" duration="90">
+              <media:description>Clip</media:description>
+              <media:thumbnail url="https://example.com/t.jpg"/>
+            </media:content>
+          </media:group>
+          <media:thumbnail url="https://example.com/thumb.jpg"/>
+        </item>
+      </channel>
+    </rss>"#
+}
+
+test "parses RSS extensions: content:encoded, dc, atom:link, itunes, media" {
+    let feed: Feed = parse(rss_extensions())?
+    assert feed.links.len() == 1u64
+    assert feed.links[0].rel is .Some(r) && r == "self"
+    assert feed.links[0].href == "https://example.com/feed.xml"
+    assert feed.dublin_core.len() == 3u64
+    assert feed.dublin_core[0].name == "creator" && feed.dublin_core[0].value == "Ada"
+    assert feed.dublin_core[1].name == "subject" && feed.dublin_core[1].value == "one"
+    assert feed.dublin_core[2].value == "two"
+    assert feed.itunes is .Some(it) && it.author is .Some(a) && a == "Ada"
+    assert feed.itunes is .Some(it2) && it2.image_url is .Some(u) && u == "https://example.com/art.jpg"
+    assert feed.itunes is .Some(it3) && it3.explicit is .Some(false)
+    assert feed.itunes is .Some(it4) && it4.owner is .Some(o) && o.email is .Some(e) && e == "owner@example.com"
+    assert feed.itunes is .Some(it5) && it5.categories.len() == 2u64
+    assert feed.itunes is .Some(it6) && it6.categories[0].text == "Technology" && it6.categories[0].children.len() == 1u64
+    assert feed.itunes is .Some(it7) && it7.categories[0].children[0].text == "Software"
+    assert feed.itunes is .Some(it8) && it8.categories[1].text == "Society & Culture"
+    assert feed.itunes is .Some(it9) && it9.keywords.len() == 3u64 && it9.keywords[1] == "atom"
+    assert feed.itunes is .Some(it10) && it10.block is .Some(false)
+    let item = feed.items[0]
+    assert item.content is .Some(c) && c.media_type == "html" && c.value == "<p>Full <em>content</em></p>" && c.src is .None
+    assert item.dublin_core.len() == 1u64 && item.dublin_core[0].value == "Grace"
+    assert item.itunes is .Some(ii) && ii.duration_secs is .Some(d) && d == 3723u32
+    assert item.itunes is .Some(ii2) && ii2.episode is .Some(n) && n == 7u32
+    assert item.itunes is .Some(ii3) && ii3.season is .Some(n2) && n2 == 2u32
+    assert item.itunes is .Some(ii4) && ii4.episode_type is .Some(t) && t == "bonus"
+    assert item.itunes is .Some(ii5) && ii5.explicit is .Some(true)
+    assert item.itunes is .Some(ii6) && ii6.complete is .Some(true)
+    assert item.media.len() == 2u64
+    assert item.media[0].url is .Some(u2) && u2 == "https://example.com/v.mp4"
+    assert item.media[0].width is .Some(w) && w == 640u32
+    assert item.media[0].title is .Some(tt) && tt == "Group Title"
+    assert item.media[0].description is .Some(dd) && dd == "Clip"
+    assert item.media[0].thumbnail_url is .Some(tu) && tu == "https://example.com/t.jpg"
+    assert item.media[1].url is .None
+    assert item.media[1].thumbnail_url is .Some(tu2) && tu2 == "https://example.com/thumb.jpg"
+}
+
+test "RSS author forms" {
+    let src = r#"<rss version="2.0"><channel><title>T</title><link>L</link><description>D</description>
+        <item><title>a</title><author>plain@example.com</author></item>
+        <item><title>b</title><author>Ada Lovelace &lt;ada@example.com&gt;</author></item>
+        <item><title>c</title><author>Just A Name</author></item>
+    </channel></rss>"#
+    let feed: Feed = parse(src)?
+    assert feed.items[0].authors[0].email is .Some(e) && e == "plain@example.com"
+    assert feed.items[0].authors[0].name is .None
+    assert feed.items[1].authors[0].name is .Some(n) && n == "Ada Lovelace"
+    assert feed.items[1].authors[0].email is .Some(e2) && e2 == "ada@example.com"
+    assert feed.items[2].authors[0].name is .Some(n2) && n2 == "Just A Name"
+    assert feed.items[2].authors[0].email is .None
+}
+
+test "RSS without a version parses leniently; without a channel fails" {
+    let feed: Feed = parse(r#"<rss><channel><title>T</title><link>L</link><description>D</description></channel></rss>"#)?
+    assert feed.rss is .Some(r) && r.version is .None
+    let err = parse_err(r#"<rss version="2.0"><title>x</title></rss>"#)
+    assert err is .Some(e) && e.code is .MissingElement
+    assert err is .Some(e2) && e2.line == 1u64
+}
+
+test "RSS image without url is skipped leniently" {
+    let src = r#"<rss version="2.0"><channel><title>T</title><link>L</link><description>D</description>
+        <image><title>No url</title></image>
+    </channel></rss>"#
+    let feed: Feed = parse(src)?
+    assert feed.image is .None
+}
+
+test "RSS dates: offsets, variants, invalid leniently ignored" {
+    let src = r#"<rss version="2.0"><channel><title>T</title><link>L</link><description>D</description>
+        <item><title>a</title><pubDate>Sat, 07 Sep 2002 00:00:01 GMT</pubDate></item>
+        <item><title>b</title><pubDate>Sat, 07 Sep 2002 02:00:01 +0200</pubDate></item>
+        <item><title>c</title><pubDate>not a date</pubDate></item>
+    </channel></rss>"#
+    let feed: Feed = parse(src)?
+    assert feed.items[0].published is .Some(t) && t == ts_of("2002-09-07T00:00:01Z")
+    assert feed.items[1].published is .Some(t2) && t2 == ts_of("2002-09-07T00:00:01Z")
+    assert feed.items[2].published is .None
+}
+
+test "RSS comment and PI children do not break text" {
+    let src = r#"<rss version="2.0"><channel><title>T<!-- c -->itle</title><link>L</link><description>D</description>
+        <item><title>A<?pi data?>B</title></item>
+    </channel></rss>"#
+    let feed: Feed = parse(src)?
+    assert feed.title is .Some(t) && t.value == "Title"
+    assert feed.items[0].title is .Some(t2) && t2.value == "AB"
+}

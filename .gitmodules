@@ -1,0 +1,4 @@
+[submodule "vendor/sangue-xml"]
+	path = vendor/sangue-xml
+	url = https://github.com/dodyg/sangue-xml.git
+	branch = feat/xml-parser

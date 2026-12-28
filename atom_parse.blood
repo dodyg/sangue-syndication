@@ -1,0 +1,434 @@
+/// Atom 1.0 (RFC 4287) parser: reads an Atom `<feed>` (or a standalone
+/// `<entry>`) into the unified `Feed`.
+namespace sangue.syndication
+
+priv fn parse_atom_feed(doc: sangue.xml.Document, root: sangue.xml.NodeId, options: Options) -> Feed fails { Error } {
+    let max_field: u32 = options.max_field_bytes
+    let strict: bool = options.strict
+    let max_items: u64 = options.max_items.to_u64()
+    let feed: Feed = empty_feed(.Atom)
+    let atom: AtomFeedData = empty_atom_feed_data()
+    atom.base = attr_xml(doc, root, "base")
+    feed.language = non_empty(attr_xml(doc, root, "lang"))
+    let cur: Option<sangue.xml.NodeId> = doc.first_child(root)
+    while true {
+        if cur is .Some(cid) {
+            if doc.kind(cid) is .Element && doc.namespace_uri(cid) == NS_DC {
+                let dc_name: str = doc.local_name(cid)
+                feed.dublin_core.push(DcTerm { name: dc_name, value: element_text(doc, cid, max_field)? })
+            }
+            if doc.kind(cid) is .Element && doc.namespace_uri(cid) == NS_ATOM {
+                let local: str = doc.local_name(cid)
+                if local == "id" {
+                    atom.id = non_empty_str(element_text(doc, cid, max_field)?)
+                } else if local == "title" {
+                    feed.title = .Some(parse_atom_text(doc, cid, options)?)
+                } else if local == "subtitle" {
+                    feed.description = .Some(parse_atom_text(doc, cid, options)?)
+                } else if local == "updated" {
+                    let text: str = element_text_trimmed(doc, cid, max_field)?
+                    feed.updated = date_rfc3339_or(doc, cid, text, strict)?
+                } else if local == "rights" {
+                    feed.copyright = .Some(parse_atom_text(doc, cid, options)?)
+                } else if local == "generator" {
+                    let gen: Generator = parse_atom_generator(doc, cid, max_field)?
+                    feed.generator = .Some(gen.clone())
+                    atom.generator = .Some(gen)
+                } else if local == "icon" {
+                    atom.icon = non_empty_str(element_text(doc, cid, max_field)?)
+                } else if local == "logo" {
+                    let url: Option<str> = non_empty_str(element_text(doc, cid, max_field)?)
+                    if url is .Some(u) {
+                        feed.image = .Some(Image { url: u.clone(), title: .None, link: .None, width: .None, height: .None, description: .None })
+                    }
+                } else if local == "link" {
+                    let link_opt: Option<Link> = parse_atom_link(doc, cid, strict)?
+                    if link_opt is .Some(l) {
+                        feed.links.push(l.clone())
+                    }
+                } else if local == "author" {
+                    feed.authors.push(parse_atom_person(doc, cid, strict, max_field)?)
+                } else if local == "contributor" {
+                    feed.contributors.push(parse_atom_person(doc, cid, strict, max_field)?)
+                } else if local == "category" {
+                    let cat_opt: Option<Category> = parse_atom_category(doc, cid, strict)?
+                    if cat_opt is .Some(cat) {
+                        feed.categories.push(cat.clone())
+                    }
+                } else if local == "entry" {
+                    if feed.items.len() >= max_items {
+                        fail error_at(doc, cid, .LimitExceeded { limit: .Items }, "feed has more than the max_items limit")
+                    }
+                    feed.items.push(parse_atom_entry(doc, cid, options)?)
+                }
+            }
+            cur = doc.next_sibling(cid)
+        } else {
+            break
+        }
+    }
+    if feed.links.len() > 0u64 {
+        feed.link = alternate_href(feed.links)
+    }
+    if strict {
+        if atom.id is .None {
+            fail error_at(doc, root, .MissingElement, "Atom <feed> requires <id>")
+        }
+        if feed.title is .None {
+            fail error_at(doc, root, .MissingElement, "Atom <feed> requires <title>")
+        }
+        if feed.updated is .None {
+            fail error_at(doc, root, .MissingElement, "Atom <feed> requires <updated>")
+        }
+        if feed.authors.len() == 0u64 {
+            let covered: bool = feed.items.len() > 0u64
+            for item in feed.items {
+                if item.authors.len() == 0u64 && !item_has_source_author(item) {
+                    covered = false
+                }
+            }
+            if !covered {
+                fail error_at(doc, root, .MissingElement, "Atom <feed> requires <author> unless every <entry> has one")
+            }
+        }
+    }
+    feed.atom = .Some(atom)
+    feed
+}
+
+priv fn item_has_source_author(item: Item) -> bool {
+    if item.atom is .Some(a) {
+        if a.source is .Some(s) {
+            return s.authors.len() > 0u64
+        }
+    }
+    false
+}
+
+priv fn parse_atom_entry_document(doc: sangue.xml.Document, root: sangue.xml.NodeId, options: Options) -> Feed fails { Error } {
+    let entry: Item = parse_atom_entry(doc, root, options)?
+    let feed: Feed = empty_feed(.Atom)
+    let atom: AtomFeedData = empty_atom_feed_data()
+    atom.base = attr_xml(doc, root, "base")
+    feed.language = non_empty(attr_xml(doc, root, "lang"))
+    feed.items.push(entry)
+    feed.atom = .Some(atom)
+    feed
+}
+
+priv fn parse_atom_entry(doc: sangue.xml.Document, id: sangue.xml.NodeId, options: Options) -> Item fails { Error } {
+    let max_field: u32 = options.max_field_bytes
+    let strict: bool = options.strict
+    let item: Item = empty_item()
+    let atom: AtomEntryData = empty_atom_entry_data()
+    atom.base = attr_xml(doc, id, "base")
+    atom.lang = attr_xml(doc, id, "lang")
+    let cur: Option<sangue.xml.NodeId> = doc.first_child(id)
+    while true {
+        if cur is .Some(cid) {
+            if doc.kind(cid) is .Element && doc.namespace_uri(cid) == NS_DC {
+                let dc_name: str = doc.local_name(cid)
+                item.dublin_core.push(DcTerm { name: dc_name, value: element_text(doc, cid, max_field)? })
+            }
+            if doc.kind(cid) is .Element && doc.namespace_uri(cid) == NS_ATOM {
+                let local: str = doc.local_name(cid)
+                if local == "id" {
+                    item.id = non_empty_str(element_text(doc, cid, max_field)?)
+                } else if local == "title" {
+                    item.title = .Some(parse_atom_text(doc, cid, options)?)
+                } else if local == "updated" {
+                    let text: str = element_text_trimmed(doc, cid, max_field)?
+                    item.updated = date_rfc3339_or(doc, cid, text, strict)?
+                } else if local == "published" {
+                    let text: str = element_text_trimmed(doc, cid, max_field)?
+                    item.published = date_rfc3339_or(doc, cid, text, strict)?
+                } else if local == "summary" {
+                    item.summary = .Some(parse_atom_text(doc, cid, options)?)
+                } else if local == "content" {
+                    if item.content.is_some() {
+                        if strict {
+                            fail error_at(doc, cid, .InvalidAttribute, "Atom <entry> has more than one <content>")
+                        }
+                    } else {
+                        item.content = .Some(parse_atom_content(doc, cid, options)?)
+                    }
+                } else if local == "rights" {
+                    atom.rights = .Some(parse_atom_text(doc, cid, options)?)
+                } else if local == "link" {
+                    let link_opt: Option<Link> = parse_atom_link(doc, cid, strict)?
+                    if link_opt is .Some(l) {
+                        if l.rel is .Some("enclosure") {
+                            item.enclosures.push(Enclosure { url: l.href.clone(), mime_type: l.mime_type.clone(), length: l.length })
+                        }
+                        item.links.push(l.clone())
+                    }
+                } else if local == "author" {
+                    item.authors.push(parse_atom_person(doc, cid, strict, max_field)?)
+                } else if local == "contributor" {
+                    item.contributors.push(parse_atom_person(doc, cid, strict, max_field)?)
+                } else if local == "category" {
+                    let cat_opt: Option<Category> = parse_atom_category(doc, cid, strict)?
+                    if cat_opt is .Some(cat) {
+                        item.categories.push(cat.clone())
+                    }
+                } else if local == "source" {
+                    atom.source = .Some(parse_atom_source(doc, cid, options)?)
+                }
+            }
+            cur = doc.next_sibling(cid)
+        } else {
+            break
+        }
+    }
+    if item.links.len() > 0u64 {
+        item.link = alternate_href(item.links)
+    }
+    if strict {
+        if item.id is .None {
+            fail error_at(doc, id, .MissingElement, "Atom <entry> requires <id>")
+        }
+        if item.title is .None {
+            fail error_at(doc, id, .MissingElement, "Atom <entry> requires <title>")
+        }
+        if item.updated is .None {
+            fail error_at(doc, id, .MissingElement, "Atom <entry> requires <updated>")
+        }
+        if item.content is .None {
+            if item.link is .None {
+                fail error_at(doc, id, .MissingElement, "Atom <entry> without <content> requires an alternate <link>")
+            }
+        } else if item.summary is .None {
+            if item.content is .Some(c) {
+                if c.src is .Some(_) {
+                    fail error_at(doc, id, .MissingElement, "Atom <entry> with out-of-line <content> requires <summary>")
+                }
+            }
+        }
+    }
+    item.atom = .Some(atom)
+    item
+}
+
+/// The href of the first link whose relation is `alternate` or absent.
+priv fn alternate_href(links: Vec<Link>) -> Option<str> {
+    for l in links {
+        if l.rel is .None {
+            return .Some(l.href.clone())
+        }
+        if l.rel is .Some(r) {
+            if r == "alternate" {
+                return .Some(l.href.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Parses an Atom text construct (`title`, `subtitle`, `summary`, `rights`).
+priv fn parse_atom_text(doc: sangue.xml.Document, id: sangue.xml.NodeId, options: Options) -> Text fails { Error } {
+    let max_field: u32 = options.max_field_bytes
+    let strict: bool = options.strict
+    let type_opt: Option<str> = attr_plain(doc, id, "type")
+    let type_name: str = "text"
+    if type_opt is .Some(t) {
+        type_name = t.trim().lower()
+    }
+    if type_name == "xhtml" {
+        let frag: Option<str> = atom_xhtml_fragment(doc, id, max_field, strict)?
+        if frag is .Some(v) {
+            return Text { value: v, kind: .Xhtml }
+        }
+        return Text { value: element_text(doc, id, max_field)?, kind: .Text }
+    }
+    if type_name == "html" {
+        return Text { value: element_text(doc, id, max_field)?, kind: .Html }
+    }
+    if type_name != "text" {
+        if strict {
+            fail error_at(doc, id, .InvalidAttribute, "Atom text construct type must be text, html or xhtml: ${type_name}")
+        }
+    }
+    Text { value: element_text(doc, id, max_field)?, kind: .Text }
+}
+
+/// The serialized inner XHTML fragment of the single XHTML `div` child that
+/// an Atom `type="xhtml"` construct must contain.
+priv fn atom_xhtml_fragment(doc: sangue.xml.Document, container: sangue.xml.NodeId, max_field: u32, strict: bool) -> Option<str> fails { Error } {
+    let cur: Option<sangue.xml.NodeId> = doc.first_child(container)
+    while true {
+        if cur is .Some(c) {
+            if doc.kind(c) is .Element {
+                if doc.local_name(c) == "div" && doc.namespace_uri(c) == NS_XHTML {
+                    return .Some(serialize_children(doc, c, max_field)?)
+                }
+                if strict {
+                    fail error_at(doc, c, .MissingElement, "Atom xhtml content requires one XHTML <div> element")
+                }
+                return .None
+            }
+            cur = doc.next_sibling(c)
+        } else {
+            break
+        }
+    }
+    if strict {
+        fail error_at(doc, container, .MissingElement, "Atom xhtml content requires one XHTML <div> element")
+    }
+    .None
+}
+
+/// Parses Atom `content`: inline text, HTML, XHTML, another MIME type, or
+/// out-of-line `src`.
+priv fn parse_atom_content(doc: sangue.xml.Document, id: sangue.xml.NodeId, options: Options) -> Content fails { Error } {
+    let max_field: u32 = options.max_field_bytes
+    let strict: bool = options.strict
+    let type_opt: Option<str> = attr_plain(doc, id, "type")
+    let media_type: str = "text"
+    if type_opt is .Some(t) {
+        media_type = t.trim().lower()
+    }
+    let src_opt: Option<str> = non_empty(attr_plain(doc, id, "src"))
+    if src_opt is .Some(src) {
+        return Content { media_type: media_type, value: "", src: .Some(src) }
+    }
+    if media_type == "xhtml" {
+        let frag: Option<str> = atom_xhtml_fragment(doc, id, max_field, strict)?
+        if frag is .Some(v) {
+            return Content { media_type: "xhtml", value: v, src: .None }
+        }
+        return Content { media_type: "text", value: element_text(doc, id, max_field)?, src: .None }
+    }
+    if media_type == "text" || media_type == "html" {
+        return Content { media_type: media_type, value: element_text(doc, id, max_field)?, src: .None }
+    }
+    // Other MIME type: keep mixed inline content as markup; empty when empty.
+    let first: Option<sangue.xml.NodeId> = doc.first_child(id)
+    if first is .None {
+        return Content { media_type: media_type, value: "", src: .None }
+    }
+    Content { media_type: media_type, value: serialize_children(doc, id, max_field)?, src: .None }
+}
+
+priv fn parse_atom_generator(doc: sangue.xml.Document, id: sangue.xml.NodeId, max_field: u32) -> Generator fails { Error } {
+    let name: str = element_text_trimmed(doc, id, max_field)?
+    Generator {
+        name: name
+        uri: non_empty(attr_plain(doc, id, "uri"))
+        version: non_empty(attr_plain(doc, id, "version"))
+    }
+}
+
+/// Parses an Atom `link`; `.None` in lenient mode when `href` is missing.
+priv fn parse_atom_link(doc: sangue.xml.Document, id: sangue.xml.NodeId, strict: bool) -> Option<Link> fails { Error } {
+    let href_opt: Option<str> = non_empty(attr_plain(doc, id, "href"))
+    if href_opt is .None {
+        if strict {
+            fail error_at(doc, id, .InvalidAttribute, "Atom <link> requires an href attribute")
+        }
+        return .None
+    }
+    let href: str = match move href_opt { .Some(h) => h, .None => "" }
+    .Some(Link {
+        href: href
+        rel: non_empty(attr_plain(doc, id, "rel"))
+        mime_type: non_empty(attr_plain(doc, id, "type"))
+        hreflang: non_empty(attr_plain(doc, id, "hreflang"))
+        title: non_empty(attr_plain(doc, id, "title"))
+        length: attr_u64(doc, id, "length")
+    })
+}
+
+/// Parses an Atom `category`; `.None` in lenient mode when `term` is missing.
+priv fn parse_atom_category(doc: sangue.xml.Document, id: sangue.xml.NodeId, strict: bool) -> Option<Category> fails { Error } {
+    let term_opt: Option<str> = non_empty(attr_plain(doc, id, "term"))
+    if term_opt is .None {
+        if strict {
+            fail error_at(doc, id, .InvalidAttribute, "Atom <category> requires a term attribute")
+        }
+        return .None
+    }
+    let term: str = match move term_opt { .Some(t) => t, .None => "" }
+    .Some(Category {
+        term: term
+        scheme: non_empty(attr_plain(doc, id, "scheme"))
+        label: non_empty(attr_plain(doc, id, "label"))
+    })
+}
+
+/// Parses an Atom person construct (`author`, `contributor`).
+priv fn parse_atom_person(doc: sangue.xml.Document, id: sangue.xml.NodeId, strict: bool, max_field: u32) -> Person fails { Error } {
+    let person: Person = Person { name: .None, email: .None, uri: .None }
+    let cur: Option<sangue.xml.NodeId> = doc.first_child(id)
+    while true {
+        if cur is .Some(cid) {
+            if doc.kind(cid) is .Element && doc.namespace_uri(cid) == NS_ATOM {
+                let local: str = doc.local_name(cid)
+                if local == "name" {
+                    person.name = non_empty_str(element_text_trimmed(doc, cid, max_field)?)
+                } else if local == "email" {
+                    person.email = non_empty_str(element_text_trimmed(doc, cid, max_field)?)
+                } else if local == "uri" {
+                    person.uri = non_empty_str(element_text_trimmed(doc, cid, max_field)?)
+                }
+            }
+            cur = doc.next_sibling(cid)
+        } else {
+            break
+        }
+    }
+    if strict && person.name is .None {
+        fail error_at(doc, id, .MissingElement, "Atom person construct requires <name>")
+    }
+    person
+}
+
+/// Parses an Atom `source` element inside an entry.
+priv fn parse_atom_source(doc: sangue.xml.Document, id: sangue.xml.NodeId, options: Options) -> AtomSource fails { Error } {
+    let max_field: u32 = options.max_field_bytes
+    let strict: bool = options.strict
+    let source: AtomSource = empty_atom_source()
+    let cur: Option<sangue.xml.NodeId> = doc.first_child(id)
+    while true {
+        if cur is .Some(cid) {
+            if doc.kind(cid) is .Element && doc.namespace_uri(cid) == NS_ATOM {
+                let local: str = doc.local_name(cid)
+                if local == "id" {
+                    source.id = non_empty_str(element_text(doc, cid, max_field)?)
+                } else if local == "title" {
+                    source.title = .Some(parse_atom_text(doc, cid, options)?)
+                } else if local == "updated" {
+                    let text: str = element_text_trimmed(doc, cid, max_field)?
+                    source.updated = date_rfc3339_or(doc, cid, text, strict)?
+                } else if local == "link" {
+                    let link_opt: Option<Link> = parse_atom_link(doc, cid, strict)?
+                    if link_opt is .Some(l) {
+                        source.links.push(l.clone())
+                    }
+                } else if local == "author" {
+                    source.authors.push(parse_atom_person(doc, cid, strict, max_field)?)
+                } else if local == "contributor" {
+                    source.contributors.push(parse_atom_person(doc, cid, strict, max_field)?)
+                } else if local == "category" {
+                    let cat_opt: Option<Category> = parse_atom_category(doc, cid, strict)?
+                    if cat_opt is .Some(cat) {
+                        source.categories.push(cat.clone())
+                    }
+                } else if local == "rights" {
+                    source.rights = .Some(parse_atom_text(doc, cid, options)?)
+                } else if local == "subtitle" {
+                    source.subtitle = .Some(parse_atom_text(doc, cid, options)?)
+                } else if local == "generator" {
+                    source.generator = .Some(parse_atom_generator(doc, cid, max_field)?)
+                } else if local == "icon" {
+                    source.icon = non_empty_str(element_text(doc, cid, max_field)?)
+                } else if local == "logo" {
+                    source.logo = non_empty_str(element_text(doc, cid, max_field)?)
+                }
+            }
+            cur = doc.next_sibling(cid)
+        } else {
+            break
+        }
+    }
+    source
+}

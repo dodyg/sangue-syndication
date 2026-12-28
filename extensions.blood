@@ -1,0 +1,215 @@
+/// Optional extension vocabularies: iTunes podcast elements and Media RSS.
+/// Dublin Core (`dc:*`) is collected generically as `DcTerm` values by the
+/// RSS and Atom parsers directly.
+namespace sangue.syndication
+
+/// Parses the iTunes boolean words: `true`/`yes`/`explicit` and
+/// `false`/`no`/`clean`, case-insensitive.
+priv fn parse_iTunes_bool(s: str) -> Option<bool> {
+    let t: str = s.trim().lower()
+    if t == "true" || t == "yes" || t == "explicit" {
+        return .Some(true)
+    }
+    if t == "false" || t == "no" || t == "clean" {
+        return .Some(false)
+    }
+    .None
+}
+
+/// Parses an iTunes duration: whole seconds, `M:SS`, or `H:MM:SS`.
+priv fn parse_duration_secs(s: str) -> Option<u32> {
+    let t: str = s.trim()
+    if t == "" {
+        return .None
+    }
+    let parts: Vec<str> = t.split(":")
+    if parts.len() > 3u64 {
+        return .None
+    }
+    let total: u64 = 0u64
+    for p in parts {
+        let v: Option<u64> = parse_unsigned(p)
+        if v is .None {
+            return .None
+        }
+        let n: u64 = v ?? 0u64
+        if n > 4_294_967_295u64 {
+            return .None
+        }
+        total = total * 60u64 + n
+    }
+    if total > 4_294_967_295u64 {
+        return .None
+    }
+    .Some(total.to_u32())
+}
+
+/// Parses one iTunes element into `t`; returns `false` when `local` is not an
+/// iTunes element this library knows.
+priv fn parse_itunes_element(doc: sangue.xml.Document, id: sangue.xml.NodeId, local: str, mut t: ITunes, max_field: u32) -> bool fails { Error } {
+    if local == "author" {
+        t.author = non_empty_str(element_text(doc, id, max_field)?)
+        true
+    } else if local == "subtitle" {
+        t.subtitle = non_empty_str(element_text(doc, id, max_field)?)
+        true
+    } else if local == "summary" {
+        t.summary = non_empty_str(element_text(doc, id, max_field)?)
+        true
+    } else if local == "image" {
+        let href: Option<str> = non_empty(attr_plain(doc, id, "href"))
+        if href.is_some() {
+            t.image_url = href
+        }
+        true
+    } else if local == "duration" {
+        t.duration_secs = parse_duration_secs(element_text(doc, id, max_field)?)
+        true
+    } else if local == "explicit" {
+        t.explicit = parse_iTunes_bool(element_text(doc, id, max_field)?)
+        true
+    } else if local == "owner" {
+        let name: Option<str> = child_text(doc, id, "name", NS_ITUNES, max_field)?
+        let email: Option<str> = child_text(doc, id, "email", NS_ITUNES, max_field)?
+        t.owner = .Some(ITunesOwner { name: name, email: email })
+        true
+    } else if local == "category" {
+        let text: Option<str> = non_empty(attr_plain(doc, id, "text"))
+        if text is .Some(word) {
+            let cat: ITunesCategory = parse_itunes_category(doc, id, word, max_field)?
+            t.categories.push(cat)
+        }
+        true
+    } else if local == "keywords" {
+        let raw: str = element_text(doc, id, max_field)?
+        let parts: Vec<str> = raw.split(",")
+        for p in parts {
+            let w: str = p.trim()
+            if w != "" {
+                t.keywords.push(w)
+            }
+        }
+        true
+    } else if local == "episode" {
+        t.episode = parse_u32_field(element_text_trimmed(doc, id, max_field)?)
+        true
+    } else if local == "season" {
+        t.season = parse_u32_field(element_text_trimmed(doc, id, max_field)?)
+        true
+    } else if local == "episodeType" {
+        t.episode_type = non_empty_str(element_text_trimmed(doc, id, max_field)?)
+        true
+    } else if local == "block" {
+        t.block = parse_iTunes_bool(element_text(doc, id, max_field)?)
+        true
+    } else if local == "complete" {
+        t.complete = parse_iTunes_bool(element_text(doc, id, max_field)?)
+        true
+    } else {
+        false
+    }
+}
+
+/// Parses an `itunes:category` and its nested subcategories.
+priv fn parse_itunes_category(doc: sangue.xml.Document, id: sangue.xml.NodeId, text: str, max_field: u32) -> ITunesCategory fails { Error } {
+    let children: Vec<ITunesCategory> = []
+    let cur: Option<sangue.xml.NodeId> = doc.first_child(id)
+    while true {
+        if cur is .Some(c) {
+            if doc.kind(c) is .Element && doc.local_name(c) == "category" && doc.namespace_uri(c) == NS_ITUNES {
+                let sub: Option<str> = non_empty(attr_plain(doc, c, "text"))
+                if sub is .Some(word) {
+                    children.push(parse_itunes_category(doc, c, word, max_field)?)
+                }
+            }
+            cur = doc.next_sibling(c)
+        } else {
+            break
+        }
+    }
+    ITunesCategory { text: text.clone(), children: children }
+}
+
+/// Parses a Media RSS element into `list` (`media:content`, `media:thumbnail`,
+/// `media:group`); returns `false` when `local` is not one of those.
+priv fn parse_media_element(doc: sangue.xml.Document, id: sangue.xml.NodeId, local: str, mut list: Vec<MediaContent>, max_field: u32) -> bool fails { Error } {
+    if local == "content" {
+        list.push(media_from_content(doc, id, max_field)?)
+        true
+    } else if local == "thumbnail" {
+        let url: Option<str> = non_empty(attr_plain(doc, id, "url"))
+        if url.is_some() {
+            let thumb: MediaContent = empty_media()
+            thumb.thumbnail_url = url
+            list.push(thumb)
+        }
+        true
+    } else if local == "group" {
+        let start: u64 = list.len()
+        let group_title: Option<str> = child_text(doc, id, "title", NS_MEDIA, max_field)?
+        let group_description: Option<str> = child_text(doc, id, "description", NS_MEDIA, max_field)?
+        let cur: Option<sangue.xml.NodeId> = doc.first_child(id)
+        while true {
+            if cur is .Some(c) {
+                if doc.kind(c) is .Element && doc.namespace_uri(c) == NS_MEDIA {
+                    let inner: str = doc.local_name(c)
+                    let _ = parse_media_element(doc, c, inner, mut list, max_field)?
+                }
+                cur = doc.next_sibling(c)
+            } else {
+                break
+            }
+        }
+        for i in start..list.len() {
+            if list[i].title is .None {
+                if group_title is .Some(t) {
+                    list[i].title = .Some(t.clone())
+                }
+            }
+            if list[i].description is .None {
+                if group_description is .Some(d) {
+                    list[i].description = .Some(d.clone())
+                }
+            }
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// Builds a `MediaContent` from a `media:content` element and its children
+/// (`media:title`, `media:description`, `media:thumbnail`).
+priv fn media_from_content(doc: sangue.xml.Document, id: sangue.xml.NodeId, max_field: u32) -> MediaContent fails { Error } {
+    let m: MediaContent = empty_media()
+    m.url = non_empty(attr_plain(doc, id, "url"))
+    m.mime_type = non_empty(attr_plain(doc, id, "type"))
+    m.medium = non_empty(attr_plain(doc, id, "medium"))
+    m.width = attr_u32(doc, id, "width")
+    m.height = attr_u32(doc, id, "height")
+    m.duration = attr_u32(doc, id, "duration")
+    let cur: Option<sangue.xml.NodeId> = doc.first_child(id)
+    while true {
+        if cur is .Some(c) {
+            if doc.kind(c) is .Element && doc.namespace_uri(c) == NS_MEDIA {
+                let inner: str = doc.local_name(c)
+                if inner == "title" {
+                    m.title = non_empty_str(element_text(doc, c, max_field)?)
+                } else if inner == "description" {
+                    m.description = non_empty_str(element_text(doc, c, max_field)?)
+                } else if inner == "thumbnail" {
+                    let url: Option<str> = non_empty(attr_plain(doc, c, "url"))
+                    if url.is_some() {
+                        if m.thumbnail_url is .None {
+                            m.thumbnail_url = url
+                        }
+                    }
+                }
+            }
+            cur = doc.next_sibling(c)
+        } else {
+            break
+        }
+    }
+    m
+}

@@ -1,0 +1,412 @@
+/// RSS 2.0 writer.
+namespace sangue.syndication
+
+priv fn write_rss_with(feed: Feed, options: WriteOptions) -> str {
+    let out: str = std.text.with_capacity(1024u64)
+    write_declaration(mut out, options)
+    let any_content: bool = rss_any_content(feed.items)
+    let any_itunes: bool = feed.itunes is .Some(_) || rss_any_itunes(feed.items)
+    let any_media: bool = rss_any_media(feed.items)
+    let any_dc: bool = has_dc_terms(feed.dublin_core) || rss_any_dc(feed.items)
+    out.push("<rss version=\"2.0\"")
+    if feed.links.len() > 0u64 {
+        out.push(" xmlns:atom=\"")
+        push_attr(mut out, NS_ATOM)
+        out.push("\"")
+    }
+    if any_dc {
+        out.push(" xmlns:dc=\"")
+        push_attr(mut out, NS_DC)
+        out.push("\"")
+    }
+    if any_content {
+        out.push(" xmlns:content=\"")
+        push_attr(mut out, NS_CONTENT)
+        out.push("\"")
+    }
+    if any_itunes {
+        out.push(" xmlns:itunes=\"")
+        push_attr(mut out, NS_ITUNES)
+        out.push("\"")
+    }
+    if any_media {
+        out.push(" xmlns:media=\"")
+        push_attr(mut out, NS_MEDIA)
+        out.push("\"")
+    }
+    out.push("><channel>")
+    if feed.title is .Some(t) {
+        push_element_text(mut out, "title", t.value)
+    }
+    if feed.link is .Some(l) {
+        push_element_text(mut out, "link", l)
+    }
+    if feed.description is .Some(d) {
+        push_element_text(mut out, "description", d.value)
+    }
+    push_opt_element(mut out, "language", feed.language)
+    if feed.copyright is .Some(c) {
+        push_element_text(mut out, "copyright", c.value)
+    }
+    if feed.rss is .Some(r) {
+        push_opt_element(mut out, "managingEditor", r.managing_editor)
+        push_opt_element(mut out, "webMaster", r.web_master)
+    }
+    if feed.published is .Some(ts) {
+        push_element_text(mut out, "pubDate", format_rfc822(ts))
+    }
+    if feed.updated is .Some(ts) {
+        push_element_text(mut out, "lastBuildDate", format_rfc822(ts))
+    }
+    for c in feed.categories {
+        write_rss_category(mut out, c)
+    }
+    if feed.generator is .Some(g) {
+        push_element_text(mut out, "generator", g.name)
+    }
+    if feed.rss is .Some(r) {
+        push_opt_element(mut out, "docs", r.docs)
+        if r.cloud is .Some(cl) {
+            write_rss_cloud(mut out, cl)
+        }
+        if r.ttl is .Some(n) {
+            push_element_text(mut out, "ttl", "${n}")
+        }
+        if r.text_input is .Some(ti) {
+            write_rss_text_input(mut out, ti)
+        }
+        push_opt_element(mut out, "rating", r.rating)
+        if r.skip_hours.len() > 0u64 {
+            out.push("<skipHours>")
+            for h in r.skip_hours {
+                out.push("<hour>")
+                std.text.push_u64(mut out, h.to_u64())
+                out.push("</hour>")
+            }
+            out.push("</skipHours>")
+        }
+        if r.skip_days.len() > 0u64 {
+            out.push("<skipDays>")
+            for d in r.skip_days {
+                push_element_text(mut out, "day", d)
+            }
+            out.push("</skipDays>")
+        }
+    }
+    if feed.image is .Some(img) {
+        write_rss_image(mut out, img)
+    }
+    for l in feed.links {
+        write_atom_link(mut out, "atom:link", l)
+    }
+    write_dc_terms(mut out, feed.dublin_core)
+    if feed.itunes is .Some(it) {
+        write_itunes_feed(mut out, it)
+    }
+    for item in feed.items {
+        write_rss_item(mut out, item)
+    }
+    out.push("</channel></rss>")
+    out
+}
+
+priv fn rss_any_content(items: Vec<Item>) -> bool {
+    for item in items {
+        if item.content is .Some(_) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn rss_any_itunes(items: Vec<Item>) -> bool {
+    for item in items {
+        if item.itunes is .Some(_) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn rss_any_media(items: Vec<Item>) -> bool {
+    for item in items {
+        if item.media.len() > 0u64 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn rss_any_dc(items: Vec<Item>) -> bool {
+    for item in items {
+        if has_dc_terms(item.dublin_core) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn write_rss_category(mut out: str, c: Category) {
+    out.push("<category")
+    push_opt_attr(mut out, "domain", c.scheme)
+    out.push(">")
+    push_text(mut out, c.term)
+    out.push("</category>")
+}
+
+priv fn write_rss_cloud(mut out: str, c: Cloud) {
+    out.push("<cloud")
+    push_opt_attr(mut out, "domain", c.domain)
+    if c.port is .Some(n) {
+        push_u64_attr(mut out, "port", n.to_u64())
+    }
+    push_opt_attr(mut out, "path", c.path)
+    push_opt_attr(mut out, "registerProcedure", c.register_procedure)
+    push_opt_attr(mut out, "protocol", c.protocol)
+    out.push("/>")
+}
+
+priv fn write_rss_text_input(mut out: str, t: TextInput) {
+    out.push("<textInput>")
+    push_opt_element(mut out, "title", t.title)
+    push_opt_element(mut out, "description", t.description)
+    push_opt_element(mut out, "name", t.name)
+    push_opt_element(mut out, "link", t.link)
+    out.push("</textInput>")
+}
+
+priv fn write_rss_image(mut out: str, img: Image) {
+    out.push("<image>")
+    push_element_text(mut out, "url", img.url)
+    push_opt_element(mut out, "title", img.title)
+    push_opt_element(mut out, "link", img.link)
+    if img.width is .Some(n) {
+        push_element_text(mut out, "width", "${n}")
+    }
+    if img.height is .Some(n) {
+        push_element_text(mut out, "height", "${n}")
+    }
+    push_opt_element(mut out, "description", img.description)
+    out.push("</image>")
+}
+
+/// The RSS `author` text for a person: `email (Name)`, `email`, or `Name`.
+priv fn rss_person_text(p: Person) -> str {
+    if p.email is .Some(email) {
+        if p.name is .Some(name) {
+            return "${email} (${name})"
+        }
+        return email.clone()
+    }
+    if p.name is .Some(name) {
+        return name.clone()
+    }
+    ""
+}
+
+priv fn write_rss_item(mut out: str, item: Item) {
+    out.push("<item>")
+    if item.title is .Some(t) {
+        push_element_text(mut out, "title", t.value)
+    }
+    if item.link is .Some(l) {
+        push_element_text(mut out, "link", l)
+    }
+    if item.summary is .Some(s) {
+        push_element_text(mut out, "description", s.value)
+    }
+    for p in item.authors {
+        let text: str = rss_person_text(p)
+        if text != "" {
+            push_element_text(mut out, "author", text)
+        }
+    }
+    for c in item.categories {
+        write_rss_category(mut out, c)
+    }
+    if item.rss is .Some(r) {
+        push_opt_element(mut out, "comments", r.comments)
+    }
+    for e in item.enclosures {
+        out.push("<enclosure")
+        push_req_attr(mut out, "url", e.url)
+        if e.length is .Some(n) {
+            push_u64_attr(mut out, "length", n)
+        }
+        push_opt_attr(mut out, "type", e.mime_type)
+        out.push("/>")
+    }
+    if item.id is .Some(id) {
+        out.push("<guid")
+        if item.rss is .Some(r) {
+            if r.guid_is_permalink is .Some(b) {
+                push_bool_attr(mut out, "isPermaLink", b)
+            }
+        }
+        out.push(">")
+        push_text(mut out, id)
+        out.push("</guid>")
+    }
+    if item.published is .Some(ts) {
+        push_element_text(mut out, "pubDate", format_rfc822(ts))
+    }
+    if item.rss is .Some(r) {
+        if r.source is .Some(s) {
+            out.push("<source")
+            push_opt_attr(mut out, "url", s.url)
+            out.push(">")
+            push_text(mut out, s.name)
+            out.push("</source>")
+        }
+    }
+    if item.content is .Some(c) {
+        if c.src is .None {
+            push_element_text(mut out, "content:encoded", c.value)
+        }
+    }
+    for m in item.media {
+        write_media(mut out, m)
+    }
+    write_dc_terms(mut out, item.dublin_core)
+    if item.itunes is .Some(it) {
+        write_itunes_item(mut out, it)
+    }
+    out.push("</item>")
+}
+
+priv fn write_media(mut out: str, m: MediaContent) {
+    if m.url is .Some(u) {
+        out.push("<media:content")
+        push_req_attr(mut out, "url", u)
+        push_opt_attr(mut out, "type", m.mime_type)
+        push_opt_attr(mut out, "medium", m.medium)
+        if m.width is .Some(n) {
+            push_u64_attr(mut out, "width", n.to_u64())
+        }
+        if m.height is .Some(n) {
+            push_u64_attr(mut out, "height", n.to_u64())
+        }
+        if m.duration is .Some(n) {
+            push_u64_attr(mut out, "duration", n.to_u64())
+        }
+        if m.title is .None && m.description is .None && m.thumbnail_url is .None {
+            out.push("/>")
+        } else {
+            out.push(">")
+            push_opt_element(mut out, "media:title", m.title)
+            push_opt_element(mut out, "media:description", m.description)
+            if m.thumbnail_url is .Some(thumb) {
+                out.push("<media:thumbnail")
+                push_req_attr(mut out, "url", thumb)
+                out.push("/>")
+            }
+            out.push("</media:content>")
+        }
+    } else if m.thumbnail_url is .Some(thumb) {
+        out.push("<media:thumbnail")
+        push_req_attr(mut out, "url", thumb)
+        out.push("/>")
+    }
+}
+
+priv fn write_itunes_category(mut out: str, c: ITunesCategory) {
+    out.push("<itunes:category")
+    push_req_attr(mut out, "text", c.text)
+    if c.children.len() == 0u64 {
+        out.push("/>")
+    } else {
+        out.push(">")
+        for child in c.children {
+            write_itunes_category(mut out, child)
+        }
+        out.push("</itunes:category>")
+    }
+}
+
+priv fn write_itunes_explicit(mut out: str, b: bool) {
+    out.push("<itunes:explicit>")
+    push_bool(mut out, b)
+    out.push("</itunes:explicit>")
+}
+
+priv fn push_itunes_flag(mut out: str, name: str, value: Option<bool>) {
+    if value is .Some(b) {
+        out.push("<")
+        out.push(name)
+        out.push(">")
+        push_bool(mut out, b)
+        out.push("</")
+        out.push(name)
+        out.push(">")
+    }
+}
+
+priv fn write_itunes_feed(mut out: str, t: ITunes) {
+    push_opt_element(mut out, "itunes:author", t.author)
+    push_opt_element(mut out, "itunes:subtitle", t.subtitle)
+    push_opt_element(mut out, "itunes:summary", t.summary)
+    if t.image_url is .Some(u) {
+        out.push("<itunes:image")
+        push_req_attr(mut out, "href", u)
+        out.push("/>")
+    }
+    if t.explicit is .Some(b) {
+        write_itunes_explicit(mut out, b)
+    }
+    if t.owner is .Some(o) {
+        out.push("<itunes:owner>")
+        push_opt_element(mut out, "itunes:name", o.name)
+        push_opt_element(mut out, "itunes:email", o.email)
+        out.push("</itunes:owner>")
+    }
+    for c in t.categories {
+        write_itunes_category(mut out, c)
+    }
+    if t.keywords.len() > 0u64 {
+        let joined: str = std.text.join(t.keywords, ", ")
+        push_element_text(mut out, "itunes:keywords", joined)
+    }
+    push_itunes_flag(mut out, "itunes:block", t.block)
+    push_itunes_flag(mut out, "itunes:complete", t.complete)
+}
+
+/// Formats seconds as `H:MM:SS` or `M:SS` for `itunes:duration`.
+priv fn format_duration(secs: u32) -> str {
+    let total: u64 = secs.to_u64()
+    let h: u64 = total / 3600u64
+    let m: u64 = (total % 3600u64) / 60u64
+    let s: u64 = total % 60u64
+    let two: str = if s < 10u64 { "0${s}" } else { "${s}" }
+    if h > 0u64 {
+        let two_m: str = if m < 10u64 { "0${m}" } else { "${m}" }
+        "${h}:${two_m}:${two}"
+    } else {
+        "${m}:${two}"
+    }
+}
+
+priv fn write_itunes_item(mut out: str, t: ITunes) {
+    push_opt_element(mut out, "itunes:author", t.author)
+    push_opt_element(mut out, "itunes:subtitle", t.subtitle)
+    push_opt_element(mut out, "itunes:summary", t.summary)
+    if t.image_url is .Some(u) {
+        out.push("<itunes:image")
+        push_req_attr(mut out, "href", u)
+        out.push("/>")
+    }
+    if t.duration_secs is .Some(secs) {
+        push_element_text(mut out, "itunes:duration", format_duration(secs))
+    }
+    if t.explicit is .Some(b) {
+        write_itunes_explicit(mut out, b)
+    }
+    if t.episode is .Some(n) {
+        push_element_text(mut out, "itunes:episode", "${n}")
+    }
+    if t.season is .Some(n) {
+        push_element_text(mut out, "itunes:season", "${n}")
+    }
+    push_opt_element(mut out, "itunes:episodeType", t.episode_type)
+    push_itunes_flag(mut out, "itunes:block", t.block)
+    push_itunes_flag(mut out, "itunes:complete", t.complete)
+}

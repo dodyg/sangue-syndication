@@ -1,0 +1,319 @@
+/// RSS 2.0 parser: reads an `<rss>` document (with any RSS 0.91/0.92/2.0
+/// shaped channel) into the unified `Feed`.
+namespace sangue.syndication
+
+priv fn parse_rss(doc: sangue.xml.Document, root: sangue.xml.NodeId, options: Options) -> Feed fails { Error } {
+    let max_field: u32 = options.max_field_bytes
+    let strict: bool = options.strict
+    let version: Option<str> = non_empty(attr_plain(doc, root, "version"))
+    if strict {
+        if version is .Some(v) {
+            if v != "2.0" {
+                fail error_at(doc, root, .InvalidAttribute, "RSS 2.0 requires version=\"2.0\" on <rss>")
+            }
+        } else {
+            fail error_at(doc, root, .InvalidAttribute, "RSS 2.0 requires a version=\"2.0\" attribute on <rss>")
+        }
+    }
+    let core_uri: str = doc.namespace_uri(root)
+    let channel_opt: Option<sangue.xml.NodeId> = child_element(doc, root, "channel", core_uri)
+    let channel: sangue.xml.NodeId = match channel_opt {
+        .Some(c) => c
+        .None => fail error_at(doc, root, .MissingElement, "RSS <rss> has no <channel> element")
+    }
+    let channel_uri: str = doc.namespace_uri(channel)
+    let feed: Feed = empty_feed(.Rss)
+    let rss_data: RssFeedData = empty_rss_feed_data(version)
+    let feed_itunes: ITunes = empty_itunes()
+    let itunes_seen: bool = false
+    let max_items: u64 = options.max_items.to_u64()
+    let cur: Option<sangue.xml.NodeId> = doc.first_child(channel)
+    while true {
+        if cur is .Some(cid) {
+            if doc.kind(cid) is .Element {
+                let local: str = doc.local_name(cid)
+                let uri: str = doc.namespace_uri(cid)
+                if uri == channel_uri {
+                    if local == "title" {
+                        feed.title = .Some(Text { value: element_text(doc, cid, max_field)?, kind: .Text })
+                    } else if local == "link" {
+                        feed.link = non_empty_str(element_text(doc, cid, max_field)?)
+                    } else if local == "description" {
+                        feed.description = .Some(Text { value: element_text(doc, cid, max_field)?, kind: .Html })
+                    } else if local == "language" {
+                        feed.language = non_empty_str(element_text(doc, cid, max_field)?)
+                    } else if local == "copyright" {
+                        feed.copyright = .Some(Text { value: element_text(doc, cid, max_field)?, kind: .Text })
+                    } else if local == "managingEditor" {
+                        rss_data.managing_editor = non_empty_str(element_text(doc, cid, max_field)?)
+                    } else if local == "webMaster" {
+                        rss_data.web_master = non_empty_str(element_text(doc, cid, max_field)?)
+                    } else if local == "pubDate" {
+                        let text: str = element_text_trimmed(doc, cid, max_field)?
+                        feed.published = date_rfc822_or(doc, cid, text, strict)?
+                    } else if local == "lastBuildDate" {
+                        let text: str = element_text_trimmed(doc, cid, max_field)?
+                        feed.updated = date_rfc822_or(doc, cid, text, strict)?
+                    } else if local == "category" {
+                        let term: str = element_text_trimmed(doc, cid, max_field)?
+                        feed.categories.push(Category { term: term, scheme: non_empty(attr_plain(doc, cid, "domain")), label: .None })
+                    } else if local == "generator" {
+                        let name: str = element_text_trimmed(doc, cid, max_field)?
+                        feed.generator = .Some(Generator { name: name, uri: .None, version: .None })
+                    } else if local == "docs" {
+                        rss_data.docs = non_empty_str(element_text(doc, cid, max_field)?)
+                    } else if local == "cloud" {
+                        rss_data.cloud = .Some(parse_rss_cloud(doc, cid))
+                    } else if local == "ttl" {
+                        rss_data.ttl = parse_u32_field(element_text(doc, cid, max_field)?)
+                    } else if local == "rating" {
+                        rss_data.rating = non_empty_str(element_text(doc, cid, max_field)?)
+                    } else if local == "textInput" {
+                        rss_data.text_input = .Some(parse_rss_text_input(doc, cid, max_field)?)
+                    } else if local == "image" {
+                        let image_opt: Option<Image> = parse_rss_image(doc, cid, max_field, strict)?
+                        if image_opt is .Some(img) {
+                            feed.image = .Some(img.clone())
+                        }
+                    } else if local == "skipHours" {
+                        parse_rss_skip_hours(doc, cid, mut rss_data, max_field)?
+                    } else if local == "skipDays" {
+                        parse_rss_skip_days(doc, cid, mut rss_data, max_field)?
+                    } else if local == "item" {
+                        if feed.items.len() >= max_items {
+                            fail error_at(doc, cid, .LimitExceeded { limit: .Items }, "feed has more than the max_items limit")
+                        }
+                        feed.items.push(parse_rss_item(doc, cid, options, channel_uri)?)
+                    }
+                } else if uri == NS_ATOM && local == "link" {
+                    let link_opt: Option<Link> = parse_atom_link(doc, cid, strict)?
+                    if link_opt is .Some(l) {
+                        feed.links.push(l.clone())
+                    }
+                } else if uri == NS_DC {
+                    feed.dublin_core.push(DcTerm { name: local.clone(), value: element_text(doc, cid, max_field)? })
+                } else if uri == NS_ITUNES {
+                    if parse_itunes_element(doc, cid, local, mut feed_itunes, max_field)? {
+                        itunes_seen = true
+                    }
+                }
+            }
+            cur = doc.next_sibling(cid)
+        } else {
+            break
+        }
+    }
+    if strict {
+        if feed.title is .None {
+            fail error_at(doc, channel, .MissingElement, "RSS <channel> requires <title>")
+        }
+        if feed.link is .None {
+            fail error_at(doc, channel, .MissingElement, "RSS <channel> requires <link>")
+        }
+        if feed.description is .None {
+            fail error_at(doc, channel, .MissingElement, "RSS <channel> requires <description>")
+        }
+    }
+    if itunes_seen {
+        feed.itunes = .Some(feed_itunes)
+    }
+    feed.rss = .Some(rss_data)
+    feed
+}
+
+priv fn parse_rss_cloud(doc: sangue.xml.Document, id: sangue.xml.NodeId) -> Cloud {
+    Cloud {
+        domain: non_empty(attr_plain(doc, id, "domain"))
+        port: attr_u32(doc, id, "port")
+        path: non_empty(attr_plain(doc, id, "path"))
+        register_procedure: non_empty(attr_plain(doc, id, "registerProcedure"))
+        protocol: non_empty(attr_plain(doc, id, "protocol"))
+    }
+}
+
+priv fn parse_rss_text_input(doc: sangue.xml.Document, id: sangue.xml.NodeId, max_field: u32) -> TextInput fails { Error } {
+    let uri: str = doc.namespace_uri(id)
+    let title: Option<str> = child_text(doc, id, "title", uri, max_field)?
+    let description: Option<str> = child_text(doc, id, "description", uri, max_field)?
+    let name: Option<str> = child_text(doc, id, "name", uri, max_field)?
+    let link: Option<str> = child_text(doc, id, "link", uri, max_field)?
+    TextInput { title: title, description: description, name: name, link: link }
+}
+
+priv fn parse_rss_image(doc: sangue.xml.Document, id: sangue.xml.NodeId, max_field: u32, strict: bool) -> Option<Image> fails { Error } {
+    let uri: str = doc.namespace_uri(id)
+    let url_opt: Option<str> = child_text(doc, id, "url", uri, max_field)?
+    let title: Option<str> = child_text(doc, id, "title", uri, max_field)?
+    let link: Option<str> = child_text(doc, id, "link", uri, max_field)?
+    if url_opt is .None {
+        if strict {
+            fail error_at(doc, id, .MissingElement, "RSS <image> requires <url>, <title> and <link>")
+        }
+        return .None
+    }
+    if strict && (title is .None || link is .None) {
+        fail error_at(doc, id, .MissingElement, "RSS <image> requires <url>, <title> and <link>")
+    }
+    let url: str = match move url_opt { .Some(u) => u, .None => "" }
+    let width: Option<u32> = child_u32(doc, id, "width", uri, max_field)?
+    let height: Option<u32> = child_u32(doc, id, "height", uri, max_field)?
+    let description: Option<str> = child_text(doc, id, "description", uri, max_field)?
+    .Some(Image { url: url, title: title, link: link, width: width, height: height, description: description })
+}
+
+priv fn parse_rss_skip_hours(doc: sangue.xml.Document, id: sangue.xml.NodeId, mut data: RssFeedData, max_field: u32) -> () fails { Error } {
+    let uri: str = doc.namespace_uri(id)
+    let cur: Option<sangue.xml.NodeId> = doc.first_child(id)
+    while true {
+        if cur is .Some(c) {
+            if doc.kind(c) is .Element && doc.local_name(c) == "hour" && doc.namespace_uri(c) == uri {
+                let v: Option<u32> = parse_u32_field(element_text(doc, c, max_field)?)
+                if v is .Some(h) {
+                    if h <= 23u32 {
+                        data.skip_hours.push(h.to_u8())
+                    }
+                }
+            }
+            cur = doc.next_sibling(c)
+        } else {
+            break
+        }
+    }
+}
+
+priv fn parse_rss_skip_days(doc: sangue.xml.Document, id: sangue.xml.NodeId, mut data: RssFeedData, max_field: u32) -> () fails { Error } {
+    let uri: str = doc.namespace_uri(id)
+    let cur: Option<sangue.xml.NodeId> = doc.first_child(id)
+    while true {
+        if cur is .Some(c) {
+            if doc.kind(c) is .Element && doc.local_name(c) == "day" && doc.namespace_uri(c) == uri {
+                let day: Option<str> = non_empty_str(element_text(doc, c, max_field)?)
+                if day is .Some(d) {
+                    data.skip_days.push(d)
+                }
+            }
+            cur = doc.next_sibling(c)
+        } else {
+            break
+        }
+    }
+}
+
+/// Parses an RSS `author` value: an email address, optionally with a name as
+/// `email (Name)` or `Name <email>`.
+priv fn parse_rss_author(text: str) -> Person {
+    let t: str = text.trim()
+    let open_p: Option<u64> = find_opt(t, "(")
+    if open_p is .Some(p) {
+        if p > 0u64 && t.ends_with(")") {
+            let email: Option<str> = non_empty_str(t[0..p])
+            let name: Option<str> = non_empty_str(t[p + 1u64..t.len() - 1u64])
+            return Person { name: name, email: email, uri: .None }
+        }
+    }
+    let open_a: Option<u64> = find_opt(t, "<")
+    if open_a is .Some(a) {
+        if a > 0u64 && t.ends_with(">") {
+            let name: Option<str> = non_empty_str(t[0..a])
+            let email: Option<str> = non_empty_str(t[a + 1u64..t.len() - 1u64])
+            return Person { name: name, email: email, uri: .None }
+        }
+    }
+    if t.contains("@") {
+        return Person { name: .None, email: non_empty_str(t), uri: .None }
+    }
+    Person { name: non_empty_str(t), email: .None, uri: .None }
+}
+
+priv fn parse_rss_item(doc: sangue.xml.Document, id: sangue.xml.NodeId, options: Options, core_uri: str) -> Item fails { Error } {
+    let max_field: u32 = options.max_field_bytes
+    let strict: bool = options.strict
+    let item: Item = empty_item()
+    let rss_item: RssItemData = empty_rss_item_data()
+    let itunes: ITunes = empty_itunes()
+    let itunes_seen: bool = false
+    let cur: Option<sangue.xml.NodeId> = doc.first_child(id)
+    while true {
+        if cur is .Some(cid) {
+            if doc.kind(cid) is .Element {
+                let local: str = doc.local_name(cid)
+                let uri: str = doc.namespace_uri(cid)
+                if uri == core_uri {
+                    if local == "title" {
+                        item.title = .Some(Text { value: element_text(doc, cid, max_field)?, kind: .Text })
+                    } else if local == "link" {
+                        item.link = non_empty_str(element_text(doc, cid, max_field)?)
+                    } else if local == "description" {
+                        item.summary = .Some(Text { value: element_text(doc, cid, max_field)?, kind: .Html })
+                    } else if local == "author" {
+                        let text: str = element_text_trimmed(doc, cid, max_field)?
+                        if text != "" {
+                            item.authors.push(parse_rss_author(text))
+                        }
+                    } else if local == "category" {
+                        let term: str = element_text_trimmed(doc, cid, max_field)?
+                        item.categories.push(Category { term: term, scheme: non_empty(attr_plain(doc, cid, "domain")), label: .None })
+                    } else if local == "comments" {
+                        rss_item.comments = non_empty_str(element_text(doc, cid, max_field)?)
+                    } else if local == "enclosure" {
+                        let url_opt: Option<str> = non_empty(attr_plain(doc, cid, "url"))
+                        let type_opt: Option<str> = non_empty(attr_plain(doc, cid, "type"))
+                        let length_opt: Option<u64> = attr_u64(doc, cid, "length")
+                        if strict && (url_opt is .None || type_opt is .None || length_opt is .None) {
+                            fail error_at(doc, cid, .InvalidAttribute, "RSS <enclosure> requires url, length and type attributes")
+                        }
+                        if url_opt is .Some(url) {
+                            item.enclosures.push(Enclosure { url: url.clone(), mime_type: type_opt.clone(), length: length_opt })
+                        }
+                    } else if local == "guid" {
+                        let text: str = element_text_trimmed(doc, cid, max_field)?
+                        if text != "" {
+                            item.id = .Some(text)
+                        }
+                        let permalink: Option<str> = attr_plain(doc, cid, "isPermaLink")
+                        if permalink is .Some(p) {
+                            rss_item.guid_is_permalink = parse_bool_text(p)
+                        }
+                    } else if local == "pubDate" {
+                        let text: str = element_text_trimmed(doc, cid, max_field)?
+                        item.published = date_rfc822_or(doc, cid, text, strict)?
+                    } else if local == "source" {
+                        let name: str = element_text_trimmed(doc, cid, max_field)?
+                        let url_opt: Option<str> = non_empty(attr_plain(doc, cid, "url"))
+                        if strict && url_opt is .None {
+                            fail error_at(doc, cid, .InvalidAttribute, "RSS <source> requires a url attribute")
+                        }
+                        rss_item.source = .Some(RssSource { name: name, url: url_opt })
+                    }
+                } else if uri == NS_CONTENT && local == "encoded" {
+                    let value: str = element_text(doc, cid, max_field)?
+                    item.content = .Some(Content { media_type: "html", value: value, src: .None })
+                } else if uri == NS_DC {
+                    item.dublin_core.push(DcTerm { name: local.clone(), value: element_text(doc, cid, max_field)? })
+                } else if uri == NS_ITUNES {
+                    if parse_itunes_element(doc, cid, local, mut itunes, max_field)? {
+                        itunes_seen = true
+                    }
+                } else if uri == NS_MEDIA {
+                    let _ = parse_media_element(doc, cid, local, mut item.media, max_field)?
+                } else if uri == NS_ATOM && local == "link" {
+                    let link_opt: Option<Link> = parse_atom_link(doc, cid, strict)?
+                    if link_opt is .Some(l) {
+                        item.links.push(l.clone())
+                    }
+                }
+            }
+            cur = doc.next_sibling(cid)
+        } else {
+            break
+        }
+    }
+    if strict && item.title is .None && item.summary is .None {
+        fail error_at(doc, id, .MissingElement, "RSS <item> requires <title> or <description>")
+    }
+    if itunes_seen {
+        item.itunes = .Some(itunes)
+    }
+    item.rss = .Some(rss_item)
+    item
+}

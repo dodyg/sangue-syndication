@@ -1,0 +1,85 @@
+/// Micro-benchmarks for `blood bench`: parse and write a generated 1000-item
+/// RSS 2.0 feed and a generated 1000-entry Atom 1.0 feed.
+namespace sangue.syndication
+
+priv fn bench_rss_1000() -> str {
+    let out: str = std.text.with_capacity(400_000u64)
+    out.push(r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>Bench Feed</title><link>https://example.com/</link><description>Generated items</description><language>en</language>"#)
+    for i in 0..1000u64 {
+        out.push("<item><title>Item ")
+        std.text.push_u64(mut out, i)
+        out.push(" &amp; more</title><link>https://example.com/post/")
+        std.text.push_u64(mut out, i)
+        out.push("</link><guid isPermaLink=\"false\">urn:bench:")
+        std.text.push_u64(mut out, i)
+        out.push("</guid><pubDate>Sat, 07 Sep 2002 00:00:01 GMT</pubDate><description>&lt;p&gt;Hello &lt;b&gt;world&lt;/b&gt; &amp;amp; friends&lt;/p&gt;</description><content:encoded><![CDATA[<p>Full body for item ")
+        std.text.push_u64(mut out, i)
+        out.push("</p>]]></content:encoded><category domain=\"tech\">Tech</category><dc:creator>Ada</dc:creator></item>")
+    }
+    out.push("</channel></rss>")
+    out
+}
+
+priv fn bench_atom_1000() -> str {
+    let out: str = std.text.with_capacity(400_000u64)
+    out.push(r#"<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><id>urn:bench:feed</id><title>Bench Atom Feed</title><updated>2026-01-01T00:00:00Z</updated><author><name>Ada</name></author>"#)
+    for i in 0..1000u64 {
+        out.push("<entry><title>Entry ")
+        std.text.push_u64(mut out, i)
+        out.push("</title><id>urn:bench:entry:")
+        std.text.push_u64(mut out, i)
+        out.push("</id><updated>2026-01-01T00:00:00Z</updated><link href=\"https://example.com/e/")
+        std.text.push_u64(mut out, i)
+        out.push("\"/><summary>Summary text for entry ")
+        std.text.push_u64(mut out, i)
+        out.push("</summary><content type=\"html\">&lt;p&gt;HTML &lt;b&gt;body&lt;/b&gt;&lt;/p&gt;</content></entry>")
+    }
+    out.push("</feed>")
+    out
+}
+
+/// Parses the generated 1000-item RSS feed repeatedly; returns the item total.
+pub fn bench_parse_rss_1000(mut b: std.perf.Bencher) -> u64 {
+    let src: str = bench_rss_1000()
+    let acc: u64 = 0u64
+    while b.step() {
+        let feed: Feed = parse(src) ?? empty_feed(.Rss)
+        acc = acc.wrapping_add(feed.items.len())
+    }
+    acc
+}
+
+/// Writes the parsed 1000-item RSS feed repeatedly; returns the output bytes.
+pub fn bench_write_rss_1000(mut b: std.perf.Bencher) -> u64 {
+    let src: str = bench_rss_1000()
+    let feed: Feed = parse(src) ?? empty_feed(.Rss)
+    let acc: u64 = 0u64
+    while b.step() {
+        let out: str = write_rss(feed)
+        acc = acc.wrapping_add(out.len())
+    }
+    acc
+}
+
+/// Parses the generated 1000-entry Atom feed repeatedly; returns the entry total.
+pub fn bench_parse_atom_1000(mut b: std.perf.Bencher) -> u64 {
+    let src: str = bench_atom_1000()
+    let acc: u64 = 0u64
+    while b.step() {
+        let feed: Feed = parse(src) ?? empty_feed(.Atom)
+        acc = acc.wrapping_add(feed.items.len())
+    }
+    acc
+}
+
+/// Writes the parsed 1000-entry Atom feed repeatedly; returns the output bytes.
+pub fn bench_write_atom_1000(mut b: std.perf.Bencher) -> u64 {
+    let src: str = bench_atom_1000()
+    let feed: Feed = parse(src) ?? empty_feed(.Atom)
+    let acc: u64 = 0u64
+    while b.step() {
+        let out: str = write_atom(feed)
+        acc = acc.wrapping_add(out.len())
+    }
+    acc
+}

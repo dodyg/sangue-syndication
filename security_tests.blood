@@ -1,0 +1,213 @@
+/// Security, limit, encoding, and strict-mode tests.
+namespace sangue.syndication
+
+priv fn rss_shell(title: str) -> str {
+    let out: str = std.text.with_capacity(128u64)
+    out.push("<rss version=\"2.0\"><channel><title>")
+    out.push(title)
+    out.push("</title><link>L</link><description>D</description></channel></rss>")
+    out
+}
+
+test "DOCTYPE declarations are rejected before parsing" {
+    let bomb = r#"<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;&lol;&lol;">]><rss version="2.0"><channel><title>&lol2;</title><link>L</link><description>D</description></channel></rss>"#
+    let err: Option<Error> = parse_err(bomb)
+    assert err is .Some(e) && e.code is .DtdForbidden
+    assert err is .Some(e2) && e2.line == 1u64 && e2.column == 1u64 && e2.offset == 0u64
+}
+
+test "DOCTYPE mentioned in comments or processing instructions is allowed" {
+    let src = r#"<?xml version="1.0"?><!-- <!DOCTYPE evil> --><?pi <!DOCTYPE x?> <rss version="2.0"><channel><title>T</title><link>L</link><description>D</description></channel></rss>"#
+    let feed: Feed = parse(src)?
+    assert feed.title is .Some(t) && t.value == "T"
+}
+
+test "DOCTYPE inside a UTF-16 document is rejected too" {
+    let src = r#"<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE rss><rss version="2.0"><channel><title>T</title><link>L</link><description>D</description></channel></rss>"#
+    let le: Vec<u8> = utf16_bytes(src, true, true)
+    assert parse_bytes_err(le.view_of()) is .Some(e) && e.code is .DtdForbidden
+    let be: Vec<u8> = utf16_bytes(src, false, true)
+    assert parse_bytes_err(be.view_of()) is .Some(e2) && e2.code is .DtdForbidden
+    let good = r#"<?xml version="1.0" encoding="UTF-16"?><rss version="2.0"><channel><title>Hi</title><link>L</link><description>D</description></channel></rss>"#
+    let good_le: Vec<u8> = utf16_bytes(good, true, true)
+    let feed: Feed = parse_bytes(good_le.view_of())?
+    assert feed.title is .Some(t) && t.value == "Hi"
+    let good_be: Vec<u8> = utf16_bytes(good, false, false)
+    let feed2: Feed = parse_bytes(good_be.view_of())?
+    assert feed2.title is .Some(t2) && t2.value == "Hi"
+}
+
+test "entity declarations fail when DOCTYPE is allowed" {
+    let bomb = r#"<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;">]><rss version="2.0"><channel><title>&lol2;</title><link>L</link><description>D</description></channel></rss>"#
+    let opts: Options = Options { reject_doctype: false, ..Options.default() }
+    let err: Option<Error> = parse_err_with(bomb, opts)
+    assert is_limit(err, .EntityDeclarations)
+}
+
+test "external entity references fail" {
+    let xxe = r#"<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><rss version="2.0"><channel><title>&xxe;</title><link>L</link><description>D</description></channel></rss>"#
+    let strict_opts: Options = Options { reject_doctype: false, ..Options.default() }
+    assert is_limit(parse_err_with(xxe, strict_opts), .EntityDeclarations)
+    let xml_opts: sangue.xml.Options = sangue.xml.Options { max_entity_declarations: 8u32, ..sangue.xml.Options.default() }
+    let opts: Options = Options { reject_doctype: false, xml: xml_opts, ..Options.default() }
+    let err: Option<Error> = parse_err_with(xxe, opts)
+    assert err is .Some(e) && e.code is .ExternalEntity
+}
+
+test "skipped external entities fail as .ExternalEntity" {
+    let xxe = r#"<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><rss version="2.0"><channel><title>&xxe;</title><link>L</link><description>D</description></channel></rss>"#
+    let notify_xml: sangue.xml.Options = sangue.xml.Options { max_entity_declarations: 8u32, external_entities: .Notify, ..sangue.xml.Options.default() }
+    let opts: Options = Options { reject_doctype: false, xml: notify_xml, ..Options.default() }
+    let err: Option<Error> = parse_err_with(xxe, opts)
+    assert err is .Some(e) && e.code is .ExternalEntity
+}
+
+test "internal entity expansion is allowed only when configured" {
+    let src = r#"<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY copy "Copyright">]><rss version="2.0"><channel><title>&copy; 2026</title><link>L</link><description>D</description></channel></rss>"#
+    let xml_opts: sangue.xml.Options = sangue.xml.Options { max_entity_declarations: 8u32, ..sangue.xml.Options.default() }
+    let opts: Options = Options { reject_doctype: false, xml: xml_opts, ..Options.default() }
+    let feed: Feed = parse_with(src, opts)?
+    assert feed.title is .Some(t) && t.value == "Copyright 2026"
+}
+
+test "malformed XML maps to .Xml with the parser code and position" {
+    let err = parse_err("<rss version=\"2.0\"><channel><title>x</title></rss>")
+    assert is_xml_code(err, .MismatchedTag)
+    assert err is .Some(e) && e.line == 1u64 && e.column > 0u64
+    assert is_xml_code(parse_err("not xml at all"), .MalformedTag)
+    assert is_xml_code(parse_err(""), .NoRootElement)
+    assert is_xml_code(parse_err("<a/><b/>"), .MultipleRootElements)
+    assert is_xml_code(parse_err(r#"<rss version="2.0"><channel><title>&nbsp;</title></channel></rss>"#), .UndeclaredEntity)
+}
+
+test "unknown roots, Atom 0.3 and RSS 1.0 are reported distinctly" {
+    assert is_code(parse_err("<unknown/>"), .NotAFeed)
+    assert is_code(parse_err(r#"<feed xmlns="http://example.com/ns"/>"#), .NotAFeed)
+    assert is_code(parse_err(r#"<feed xmlns="http://purl.org/atom/ns#"><title>x</title></feed>"#), .UnsupportedVersion)
+    assert is_code(parse_err(r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>"#), .UnsupportedVersion)
+    let err = parse_err("<unknown/>")
+    assert err is .Some(e) && e.line == 1u64 && e.column == 1u64
+}
+
+test "nesting deeper than max_depth fails; the boundary still parses" {
+    let src: str = std.text.with_capacity(4096u64)
+    src.push(r#"<rss version="2.0"><channel><title>T</title><link>L</link><description>D</description>"#)
+    for i in 0..126u64 {
+        src.push("<a>")
+    }
+    for i in 0..126u64 {
+        src.push("</a>")
+    }
+    src.push("</channel></rss>")
+    let feed: Feed = parse(src)?
+    assert feed.title is .Some(t) && t.value == "T"
+    let deep: str = std.text.with_capacity(4096u64)
+    deep.push(r#"<rss version="2.0"><channel><title>T</title><link>L</link><description>D</description>"#)
+    for i in 0..127u64 {
+        deep.push("<a>")
+    }
+    for i in 0..127u64 {
+        deep.push("</a>")
+    }
+    deep.push("</channel></rss>")
+    assert is_limit(parse_err(deep), .Depth)
+}
+
+test "max_items limits RSS and Atom" {
+    let rss = r#"<rss version="2.0"><channel><title>T</title><link>L</link><description>D</description>
+        <item><title>a</title></item><item><title>b</title></item><item><title>c</title></item>
+    </channel></rss>"#
+    let opts: Options = Options { max_items: 2u32, ..Options.default() }
+    assert is_limit(parse_err_with(rss, opts), .Items)
+    let atom = r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title>T</title><updated>2026-01-01T00:00:00Z</updated>
+        <author><name>A</name></author>
+        <entry><id>1</id><title>a</title><updated>2026-01-01T00:00:00Z</updated><summary>s</summary></entry>
+        <entry><id>2</id><title>b</title><updated>2026-01-01T00:00:00Z</updated><summary>s</summary></entry>
+        <entry><id>3</id><title>c</title><updated>2026-01-01T00:00:00Z</updated><summary>s</summary></entry>
+    </feed>"#
+    assert is_limit(parse_err_with(atom, opts), .Items)
+    let opts3: Options = Options { max_items: 3u32, ..Options.default() }
+    let feed: Feed = parse_with(atom, opts3)?
+    assert feed.items.len() == 3u64
+}
+
+test "max_field_bytes limits assembled field values" {
+    let opts: Options = Options { max_field_bytes: 8u32, ..Options.default() }
+    assert is_limit(parse_err_with(rss_shell("123456789"), opts), .FieldBytes)
+    let feed: Feed = parse_with(rss_shell("12345678"), opts)?
+    assert feed.title is .Some(t) && t.value == "12345678"
+    let src = r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title>123456789</title>
+      <updated>2026-01-01T00:00:00Z</updated><author><name>A</name></author></feed>"#
+    assert is_limit(parse_err_with(src, opts), .FieldBytes)
+}
+
+test "XML token, input, and attribute limits map to our limit kinds" {
+    let big: str = std.text.with_capacity(1_100_000u64)
+    big.push(r#"<rss version="2.0"><channel><title>"#)
+    big.push(std.text.repeat("a", 1_048_577u64))
+    big.push("</title><link>L</link><description>D</description></channel></rss>")
+    assert is_limit(parse_err(big), .TokenBytes)
+    let tiny_xml: sangue.xml.Options = sangue.xml.Options { max_input_bytes: 100u32, ..sangue.xml.Options.default() }
+    let opts: Options = Options { xml: tiny_xml, ..Options.default() }
+    assert is_limit(parse_err_with(rss_shell("T"), opts), .InputBytes)
+}
+
+test "encodings: UTF-8 BOM, ISO-8859-1, and unsupported declarations" {
+    let with_bom: Vec<u8> = []
+    with_bom.push(0xEFu8)
+    with_bom.push(0xBBu8)
+    with_bom.push(0xBFu8)
+    with_bom.push_str(r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Bom</title><link>L</link><description>D</description></channel></rss>"#)
+    let feed: Feed = parse_bytes(with_bom.view_of())?
+    assert feed.title is .Some(t) && t.value == "Bom"
+
+    let latin: Vec<u8> = []
+    latin.push_str(r#"<?xml version="1.0" encoding="ISO-8859-1"?><rss version="2.0"><channel><title>caf"#)
+    latin.push(0xE9u8)
+    latin.push_str(r#"</title><link>L</link><description>D</description></channel></rss>"#)
+    let feed2: Feed = parse_bytes(latin.view_of())?
+    assert feed2.title is .Some(t2) && t2.value == "caf\u{E9}"
+
+    let sjis: Vec<u8> = ascii_bytes(r#"<?xml version="1.0" encoding="Shift_JIS"?><rss version="2.0"><channel><title>T</title><link>L</link><description>D</description></channel></rss>"#)
+    assert is_encoding_code(parse_bytes_err(sjis.view_of()), .UnsupportedEncoding)
+    let bad_utf8: Vec<u8> = []
+    bad_utf8.push_str(r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>"#)
+    bad_utf8.push(0xFFu8)
+    bad_utf8.push_str("</title><link>L</link><description>D</description></channel></rss>")
+    assert is_encoding_code(parse_bytes_err(bad_utf8.view_of()), .InvalidUtf8)
+}
+
+test "strict RSS requires version, channel fields, item content, and complete attributes" {
+    let strict: Options = Options { strict: true, ..Options.default() }
+    let feed: Feed = parse_with(rss_full(), strict)?
+    assert feed.items.len() == 2u64
+    assert is_code(parse_err_with(r#"<rss><channel><title>T</title><link>L</link><description>D</description></channel></rss>"#, strict), .InvalidAttribute)
+    assert is_code(parse_err_with(r#"<rss version="2.0"><channel><link>L</link><description>D</description></channel></rss>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<rss version="2.0"><channel><title>T</title><description>D</description></channel></rss>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<rss version="2.0"><channel><title>T</title><link>L</link></channel></rss>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<rss version="2.0"><channel><title>T</title><link>L</link><description>D</description><item><link>https://x/</link></item></channel></rss>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<rss version="2.0"><channel><title>T</title><link>L</link><description>D</description><item><title>a</title><enclosure url="https://x/a.mp3"/></item></channel></rss>"#, strict), .InvalidAttribute)
+    assert is_code(parse_err_with(r#"<rss version="2.0"><channel><title>T</title><link>L</link><description>D</description><image><title>No url</title></image></channel></rss>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<rss version="2.0"><channel><title>T</title><link>L</link><description>D</description><item><title>a</title><pubDate>bogus</pubDate></item></channel></rss>"#, strict), .InvalidAttribute)
+    assert is_code(parse_err_with(r#"<rss version="2.0"><channel><title>T</title><link>L</link><description>D</description><item><title>a</title><source>No URL</source></item></channel></rss>"#, strict), .InvalidAttribute)
+}
+
+test "strict Atom requires ids, titles, dates, authors, and content or alternate" {
+    let strict: Options = Options { strict: true, ..Options.default() }
+    let feed: Feed = parse_with(atom_full(), strict)?
+    assert feed.items.len() == 3u64
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>T</title><updated>2026-01-01T00:00:00Z</updated><author><name>A</name></author></feed>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><updated>2026-01-01T00:00:00Z</updated><author><name>A</name></author></feed>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title>T</title><author><name>A</name></author></feed>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title>T</title><updated>2026-01-01T00:00:00Z</updated></feed>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title>T</title><updated>2026-01-01T00:00:00Z</updated><entry><title>e</title><updated>2026-01-01T00:00:00Z</updated><summary>s</summary></entry></feed>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title>T</title><updated>2026-01-01T00:00:00Z</updated><author><name>A</name></author><entry><id>1</id><title>e</title><summary>s</summary></entry></feed>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title>T</title><updated>2026-01-01T00:00:00Z</updated><author><name>A</name></author><entry><id>1</id><title>e</title><updated>2026-01-01T00:00:00Z</updated><summary>s</summary></entry></feed>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title>T</title><updated>2026-01-01T00:00:00Z</updated><author><name>A</name></author><entry><id>1</id><title>e</title><updated>2026-01-01T00:00:00Z</updated><link href="https://x/"/><content src="https://x/ep.mp3" type="audio/mpeg"/></entry></feed>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title>T</title><updated>bogus</updated><author><name>A</name></author></feed>"#, strict), .InvalidAttribute)
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title>T</title><updated>2026-01-01T00:00:00Z</updated><author><email>a@b.c</email></author></feed>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title>T</title><updated>2026-01-01T00:00:00Z</updated><author><name>A</name></author><link rel="self"/></feed>"#, strict), .InvalidAttribute)
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title>T</title><updated>2026-01-01T00:00:00Z</updated><author><name>A</name></author><category label="x"/></feed>"#, strict), .InvalidAttribute)
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title type="xhtml">no div</title><updated>2026-01-01T00:00:00Z</updated><author><name>A</name></author></feed>"#, strict), .MissingElement)
+    assert is_code(parse_err_with(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>u</id><title>T</title><updated>2026-01-01T00:00:00Z</updated><author><name>A</name></author><entry><id>1</id><title>e</title><updated>2026-01-01T00:00:00Z</updated><content>a</content><content>b</content><link href="https://x/"/></entry></feed>"#, strict), .InvalidAttribute)
+}

@@ -1,0 +1,215 @@
+/// Public parse entry points: reject hostile XML before parsing, map
+/// `sangue.xml.Error` into our error type, and dispatch to the RSS 2.0 or
+/// Atom 1.0 extractor.
+namespace sangue.syndication
+
+/// Parses an RSS 2.0 or Atom 1.0 feed from UTF-8 text with the default
+/// hardened options.
+///
+/// The text is treated as UTF-8 bytes; a document that declares another
+/// encoding (UTF-16, ISO-8859-1) must be passed to [[parse_bytes]] instead.
+pub fn parse(src: str) -> Feed fails { Error } {
+    parse_with(src, Options {})?
+}
+
+/// Parses a feed from raw bytes (file, network, stdin) with the default
+/// hardened options. Encodings are detected as `sangue.xml.parse_bytes` does:
+/// UTF-8, UTF-16 LE/BE (with or without BOM), US-ASCII and ISO-8859-1.
+pub fn parse_bytes(bytes: [u8]) -> Feed fails { Error } {
+    parse_bytes_with(bytes, Options {})?
+}
+
+/// Parses a feed from text with custom options.
+pub fn parse_with(src: str, options: Options) -> Feed fails { Error } {
+    let bytes: [u8] = src
+    parse_bytes_with(bytes, options)?
+}
+
+/// Parses a feed from raw bytes with custom options.
+///
+/// By default (see [[Options]]) a DOCTYPE declaration is rejected before XML
+/// parsing, external entities are forbidden, custom entity declarations are
+/// refused, and unresolved entity references fail with `.ExternalEntity`.
+pub fn parse_bytes_with(bytes: [u8], options: Options) -> Feed fails { Error } {
+    if options.reject_doctype && prolog_has_doctype(bytes) {
+        fail error_start(.DtdForbidden, "DOCTYPE declarations are not allowed in feeds (set reject_doctype: false to parse the internal DTD subset)")
+    }
+    let attempt: Result<sangue.xml.Document, sangue.xml.Error> = try sangue.xml.parse_bytes_with(bytes, options.xml)
+    let doc: sangue.xml.Document = match attempt {
+        .Ok(d) => d
+        .Err(e) => fail xml_to_error(e)
+    }
+    if doc.skipped_entity_count() > 0u64 {
+        fail error_start(.ExternalEntity, "feed references an external or unresolved entity")
+    }
+    let root_opt: Option<sangue.xml.NodeId> = doc.root()
+    let root: sangue.xml.NodeId = match root_opt {
+        .Some(r) => r
+        .None => fail error_start(.NotAFeed, "document has no root element")
+    }
+    let q: sangue.xml.QName = doc.name(root)
+    if q.uri == NS_ATOM {
+        if q.local == "feed" {
+            return parse_atom_feed(doc, root, options)?
+        }
+        if q.local == "entry" {
+            return parse_atom_entry_document(doc, root, options)?
+        }
+    }
+    if q.uri == NS_ATOM_03 {
+        fail error_at(doc, root, .UnsupportedVersion, "Atom 0.3 feeds are not supported; expected Atom 1.0 (RFC 4287)")
+    }
+    if q.local == "RDF" {
+        fail error_at(doc, root, .UnsupportedVersion, "RSS 1.0 (RDF) feeds are not supported; expected RSS 2.0")
+    }
+    if q.local == "rss" {
+        return parse_rss(doc, root, options)?
+    }
+    fail error_at(doc, root, .NotAFeed, "root element <${q.local}> is not an RSS 2.0 <rss> or an Atom 1.0 <feed>")
+}
+
+/// Converts a `sangue.xml.Error` into our `Error`, preserving its position and
+/// classification.
+priv fn xml_to_error(e: sangue.xml.Error) -> Error {
+    Error {
+        code: map_xml_code(e.code)
+        offset: e.offset
+        line: e.line
+        column: e.column
+        message: e.message.clone()
+    }
+}
+
+priv fn map_xml_code(c: sangue.xml.ErrorCode) -> ErrorCode {
+    match c {
+        .InvalidUtf8 | .InvalidUtf16 | .InvalidEncoding | .UnsupportedEncoding | .InvalidChar => .Encoding { xml: c }
+        .LimitExceeded { limit } => .LimitExceeded { limit: map_xml_limit(limit) }
+        .EntityBudgetExceeded => .LimitExceeded { limit: .EntityExpansion }
+        .ExternalEntityForbidden | .ExternalEntityInAttribute => .ExternalEntity
+        _ => .Xml { xml: c }
+    }
+}
+
+priv fn map_xml_limit(l: sangue.xml.LimitKind) -> LimitKind {
+    match l {
+        .InputBytes => .InputBytes
+        .Depth => .Depth
+        .Nodes => .Nodes
+        .Attributes => .Attributes
+        .NameBytes => .NameBytes
+        .TokenBytes => .TokenBytes
+        .EntityDepth => .EntityDepth
+        .EntityDeclarations => .EntityDeclarations
+        .EntityExpansion => .EntityExpansion
+    }
+}
+
+/// One UTF-16 code unit or byte from `b`, widened to a scalar; `0` past the end.
+priv fn unit_at(b: [u8], pos: u64, wide: bool, le: bool) -> u32 {
+    if wide {
+        if pos + 2u64 > b.len {
+            return 0u32
+        }
+        let lo: u32 = b[pos].to_u64().to_u32()
+        let hi: u32 = b[pos + 1u64].to_u64().to_u32()
+        if le {
+            return lo | (hi << 8u32)
+        }
+        return (lo << 8u32) | hi
+    }
+    if pos >= b.len {
+        return 0u32
+    }
+    b[pos].to_u64().to_u32()
+}
+
+/// Reports whether the prolog of an XML document (before its root element)
+/// contains a `<!DOCTYPE` declaration.
+///
+/// The scan understands single-byte encodings (UTF-8, US-ASCII, ISO-8859-1)
+/// and UTF-16 LE/BE, with or without a BOM. It skips whitespace, the XML
+/// declaration, processing instructions and comments, so text that only
+/// mentions DOCTYPE inside a comment or PI does not count. Invalid prologs
+/// return `false` and are left to the XML parser to reject.
+priv fn prolog_has_doctype(bytes: [u8]) -> bool {
+    let n: u64 = bytes.len
+    if n == 0u64 {
+        return false
+    }
+    let start: u64 = 0u64
+    let wide: bool = false
+    let le: bool = false
+    if n >= 3u64 && bytes[0] == 0xEFu8 && bytes[1] == 0xBBu8 && bytes[2] == 0xBFu8 {
+        start = 3u64
+    } else if n >= 2u64 && bytes[0] == 0xFFu8 && bytes[1] == 0xFEu8 {
+        wide = true
+        le = true
+        start = 2u64
+    } else if n >= 2u64 && bytes[0] == 0xFEu8 && bytes[1] == 0xFFu8 {
+        wide = true
+        le = false
+        start = 2u64
+    } else if n >= 2u64 && bytes[0] == 0x3Cu8 && bytes[1] == 0x00u8 {
+        wide = true
+        le = true
+    } else if n >= 2u64 && bytes[0] == 0x00u8 && bytes[1] == 0x3Cu8 {
+        wide = true
+        le = false
+    }
+    let step: u64 = if wide { 2u64 } else { 1u64 }
+    let pos: u64 = start
+    while pos + step <= n {
+        let c: u32 = unit_at(bytes, pos, wide, le)
+        if c == 0x20u32 || c == 0x09u32 || c == 0x0Au32 || c == 0x0Du32 {
+            pos += step
+        } else if c == 0x3Cu32 {
+            let c2: u32 = unit_at(bytes, pos + step, wide, le)
+            if c2 == 0x3Fu32 {
+                // XML declaration or processing instruction: skip to "?>"
+                pos += 2u64 * step
+                let closed: bool = false
+                while pos + step <= n && !closed {
+                    let d: u32 = unit_at(bytes, pos, wide, le)
+                    if d == 0x3Fu32 && unit_at(bytes, pos + step, wide, le) == 0x3Eu32 {
+                        pos += 2u64 * step
+                        closed = true
+                    } else {
+                        pos += step
+                    }
+                }
+            } else if c2 == 0x21u32 {
+                let c3: u32 = unit_at(bytes, pos + 2u64 * step, wide, le)
+                let c4: u32 = unit_at(bytes, pos + 3u64 * step, wide, le)
+                if c3 == 0x2Du32 && c4 == 0x2Du32 {
+                    // comment: skip to "-->"
+                    pos += 4u64 * step
+                    let closed: bool = false
+                    while pos + step <= n && !closed {
+                        let d: u32 = unit_at(bytes, pos, wide, le)
+                        if d == 0x2Du32 && unit_at(bytes, pos + step, wide, le) == 0x2Du32 && unit_at(bytes, pos + 2u64 * step, wide, le) == 0x3Eu32 {
+                            pos += 3u64 * step
+                            closed = true
+                        } else {
+                            pos += step
+                        }
+                    }
+                } else {
+                    let word: str = "DOCTYPE"
+                    let wb: [u8] = word
+                    let matched: bool = true
+                    for i in 0..7u64 {
+                        if unit_at(bytes, pos + (2u64 + i) * step, wide, le) != wb[i].to_u64().to_u32() {
+                            matched = false
+                        }
+                    }
+                    return matched
+                }
+            } else {
+                return false
+            }
+        } else {
+            return false
+        }
+    }
+    false
+}

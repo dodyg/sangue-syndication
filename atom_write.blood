@@ -1,0 +1,316 @@
+/// Atom 1.0 (RFC 4287) writer, plus the XML helpers it shares with the RSS
+/// writer (text constructs, links, persons, categories, generators).
+namespace sangue.syndication
+
+priv fn write_atom_with(feed: Feed, options: WriteOptions) -> str {
+    let out: str = std.text.with_capacity(1024u64)
+    write_declaration(mut out, options)
+    out.push("<feed xmlns=\"")
+    push_attr(mut out, NS_ATOM)
+    out.push("\"")
+    if has_dc_terms(feed.dublin_core) || atom_items_have_dc(feed.items) {
+        out.push(" xmlns:dc=\"")
+        push_attr(mut out, NS_DC)
+        out.push("\"")
+    }
+    push_opt_attr(mut out, "xml:lang", feed.language)
+    if feed.atom is .Some(a) {
+        push_opt_attr(mut out, "xml:base", a.base)
+    }
+    out.push(">")
+    if feed.title is .Some(t) {
+        write_text_construct(mut out, "title", t)
+    }
+    if feed.description is .Some(t) {
+        write_text_construct(mut out, "subtitle", t)
+    }
+    if feed.atom is .Some(a) {
+        if a.id is .Some(id) {
+            push_element_text(mut out, "id", id)
+        }
+    }
+    let updated: Option<std.time.Timestamp> = feed.updated
+    if updated is .None {
+        updated = feed.published
+    }
+    if updated is .Some(ts) {
+        push_element_text(mut out, "updated", std.time.format_rfc3339(ts))
+    }
+    if feed.copyright is .Some(t) {
+        write_text_construct(mut out, "rights", t)
+    }
+    if feed.generator is .Some(g) {
+        write_atom_generator(mut out, g)
+    }
+    if feed.atom is .Some(a) {
+        if a.icon is .Some(icon) {
+            push_element_text(mut out, "icon", icon)
+        }
+    }
+    if feed.image is .Some(img) {
+        push_element_text(mut out, "logo", img.url)
+    }
+    for l in feed.links {
+        write_atom_link(mut out, "link", l)
+    }
+    let alt: Option<str> = alternate_href(feed.links)
+    if alt is .None {
+        if feed.link is .Some(href) {
+            out.push("<link")
+            push_req_attr(mut out, "href", href)
+            out.push("/>")
+        }
+    }
+    for p in feed.authors {
+        write_atom_person(mut out, "author", p)
+    }
+    for p in feed.contributors {
+        write_atom_person(mut out, "contributor", p)
+    }
+    for c in feed.categories {
+        write_atom_category(mut out, c)
+    }
+    write_dc_terms(mut out, feed.dublin_core)
+    for item in feed.items {
+        write_atom_entry(mut out, item)
+    }
+    out.push("</feed>")
+    out
+}
+
+priv fn atom_items_have_dc(items: Vec<Item>) -> bool {
+    for item in items {
+        if has_dc_terms(item.dublin_core) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn write_atom_entry(mut out: str, item: Item) {
+    out.push("<entry")
+    if item.atom is .Some(a) {
+        push_opt_attr(mut out, "xml:lang", a.lang)
+        push_opt_attr(mut out, "xml:base", a.base)
+    }
+    out.push(">")
+    if item.title is .Some(t) {
+        write_text_construct(mut out, "title", t)
+    }
+    if item.id is .Some(id) {
+        push_element_text(mut out, "id", id)
+    }
+    let updated: Option<std.time.Timestamp> = item.updated
+    if updated is .None {
+        updated = item.published
+    }
+    if updated is .Some(ts) {
+        push_element_text(mut out, "updated", std.time.format_rfc3339(ts))
+    }
+    if item.published is .Some(ts) {
+        push_element_text(mut out, "published", std.time.format_rfc3339(ts))
+    }
+    if item.atom is .Some(a) {
+        if a.rights is .Some(t) {
+            write_text_construct(mut out, "rights", t)
+        }
+    }
+    if item.summary is .Some(t) {
+        write_text_construct(mut out, "summary", t)
+    }
+    if item.content is .Some(c) {
+        write_atom_content(mut out, c)
+    }
+    for l in item.links {
+        write_atom_link(mut out, "link", l)
+    }
+    let alt: Option<str> = alternate_href(item.links)
+    if alt is .None {
+        if item.link is .Some(href) {
+            out.push("<link")
+            push_req_attr(mut out, "href", href)
+            out.push("/>")
+        }
+    }
+    for e in item.enclosures {
+        if !link_list_has_enclosure(item.links, e.url) {
+            out.push("<link rel=\"enclosure\"")
+            push_req_attr(mut out, "href", e.url)
+            push_opt_attr(mut out, "type", e.mime_type)
+            if e.length is .Some(n) {
+                push_u64_attr(mut out, "length", n)
+            }
+            out.push("/>")
+        }
+    }
+    for p in item.authors {
+        write_atom_person(mut out, "author", p)
+    }
+    for p in item.contributors {
+        write_atom_person(mut out, "contributor", p)
+    }
+    for c in item.categories {
+        write_atom_category(mut out, c)
+    }
+    if item.atom is .Some(a) {
+        if a.source is .Some(s) {
+            write_atom_source(mut out, s)
+        }
+    }
+    write_dc_terms(mut out, item.dublin_core)
+    out.push("</entry>")
+}
+
+priv fn link_list_has_enclosure(links: Vec<Link>, url: str) -> bool {
+    for l in links {
+        if l.rel is .Some(rel) && rel == "enclosure" && l.href == url {
+            return true
+        }
+    }
+    false
+}
+
+priv fn write_atom_content(mut out: str, c: Content) {
+    if c.src is .Some(src) {
+        out.push("<content")
+        if c.media_type != "" && c.media_type != "text" {
+            push_req_attr(mut out, "type", c.media_type)
+        }
+        push_req_attr(mut out, "src", src)
+        out.push("/>")
+    } else if c.media_type == "xhtml" {
+        out.push("<content type=\"xhtml\"><div xmlns=\"")
+        push_attr(mut out, NS_XHTML)
+        out.push("\">")
+        // XHTML fragments hold well-formed XHTML markup, written as markup.
+        out.push(c.value)
+        out.push("</div></content>")
+    } else {
+        out.push("<content")
+        if c.media_type != "" && c.media_type != "text" {
+            push_req_attr(mut out, "type", c.media_type)
+        }
+        out.push(">")
+        push_text(mut out, c.value)
+        out.push("</content>")
+    }
+}
+
+priv fn write_atom_source(mut out: str, s: AtomSource) {
+    out.push("<source>")
+    if s.id is .Some(id) {
+        push_element_text(mut out, "id", id)
+    }
+    if s.title is .Some(t) {
+        write_text_construct(mut out, "title", t)
+    }
+    if s.subtitle is .Some(t) {
+        write_text_construct(mut out, "subtitle", t)
+    }
+    if s.updated is .Some(ts) {
+        push_element_text(mut out, "updated", std.time.format_rfc3339(ts))
+    }
+    if s.rights is .Some(t) {
+        write_text_construct(mut out, "rights", t)
+    }
+    if s.generator is .Some(g) {
+        write_atom_generator(mut out, g)
+    }
+    if s.icon is .Some(i) {
+        push_element_text(mut out, "icon", i)
+    }
+    if s.logo is .Some(l) {
+        push_element_text(mut out, "logo", l)
+    }
+    for l in s.links {
+        write_atom_link(mut out, "link", l)
+    }
+    for p in s.authors {
+        write_atom_person(mut out, "author", p)
+    }
+    for p in s.contributors {
+        write_atom_person(mut out, "contributor", p)
+    }
+    for c in s.categories {
+        write_atom_category(mut out, c)
+    }
+    out.push("</source>")
+}
+
+/// Writes an Atom text construct with the escaping its `TextKind` requires.
+priv fn write_text_construct(mut out: str, name: str, t: Text) {
+    if t.kind is .Xhtml {
+        out.push("<")
+        out.push(name)
+        out.push(" type=\"xhtml\"><div xmlns=\"")
+        push_attr(mut out, NS_XHTML)
+        out.push("\">")
+        // An XHTML fragment holds well-formed XHTML markup, written as markup.
+        out.push(t.value)
+        out.push("</div></")
+        out.push(name)
+        out.push(">")
+    } else if t.kind is .Html {
+        out.push("<")
+        out.push(name)
+        out.push(" type=\"html\">")
+        push_text(mut out, t.value)
+        out.push("</")
+        out.push(name)
+        out.push(">")
+    } else {
+        push_element_text(mut out, name, t.value)
+    }
+}
+
+priv fn write_atom_link(mut out: str, tag: str, l: Link) {
+    out.push("<")
+    out.push(tag)
+    push_req_attr(mut out, "href", l.href)
+    push_opt_attr(mut out, "rel", l.rel)
+    push_opt_attr(mut out, "type", l.mime_type)
+    push_opt_attr(mut out, "hreflang", l.hreflang)
+    push_opt_attr(mut out, "title", l.title)
+    if l.length is .Some(n) {
+        push_u64_attr(mut out, "length", n)
+    }
+    out.push("/>")
+}
+
+priv fn write_atom_person(mut out: str, tag: str, p: Person) {
+    if p.name is .None && p.email is .None && p.uri is .None {
+        return
+    }
+    out.push("<")
+    out.push(tag)
+    out.push(">")
+    if p.name is .Some(v) {
+        push_element_text(mut out, "name", v)
+    }
+    if p.uri is .Some(v) {
+        push_element_text(mut out, "uri", v)
+    }
+    if p.email is .Some(v) {
+        push_element_text(mut out, "email", v)
+    }
+    out.push("</")
+    out.push(tag)
+    out.push(">")
+}
+
+priv fn write_atom_category(mut out: str, c: Category) {
+    out.push("<category")
+    push_req_attr(mut out, "term", c.term)
+    push_opt_attr(mut out, "scheme", c.scheme)
+    push_opt_attr(mut out, "label", c.label)
+    out.push("/>")
+}
+
+priv fn write_atom_generator(mut out: str, g: Generator) {
+    out.push("<generator")
+    push_opt_attr(mut out, "uri", g.uri)
+    push_opt_attr(mut out, "version", g.version)
+    out.push(">")
+    push_text(mut out, g.name)
+    out.push("</generator>")
+}
