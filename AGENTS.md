@@ -5,7 +5,11 @@ and writer. Library package at the repository root (`caps: []`, no FFI, no
 I/O); namespace `sangue.syndication`.
 
 - Workspace member: `vendor/sangue-xml` (git submodule, package `sangue_xml`,
-  namespace `sangue.xml`). The root `package.blood` depends on it by name.
+  namespace `sangue.xml`). The root `package.blood` (version `0.1.0`, `caps:
+  []`, dependency `sangue_xml`) depends on it by name.
+- Agent skill: `.agents/skills/sangue-syndication/SKILL.md` with
+  `references/api.md` (complete API cheat sheet). Copy the skill folder to
+  `$HOME\.agents\skills\` to make it available to agents in other projects.
 - Public API: `parse`, `parse_bytes`, `parse_with`, `parse_bytes_with`,
   `write`, `write_rss`, `write_atom`, `write_with`, `parse_rfc822`,
   `format_rfc822`; model types in `model.blood`; `Options`, `WriteOptions`;
