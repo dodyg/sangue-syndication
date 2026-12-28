@@ -1,0 +1,5 @@
+/// The sangue-syndication library at the root, plus the vendored sangue-xml
+/// dependency (git submodule) as a workspace member.
+Workspace {
+    members: [".", "vendor/sangue-xml"]
+}

@@ -1,0 +1,54 @@
+/// Parse limits and writer options for feed parsing and writing.
+namespace sangue.syndication
+
+/// Parse limits for untrusted feed input.
+///
+/// The defaults are a hardened profile for network feeds: 8 MiB input,
+/// nesting depth 128, 200,000 nodes, 1 MiB tokens and fields, no custom
+/// entity declarations, external entities forbidden, and DOCTYPE rejected.
+/// Raise a field only when a trusted producer needs it.
+@derive(Copy)
+pub struct Options {
+    /// Limits handed to `sangue.xml.parse_bytes_with`.
+    pub xml: sangue.xml.Options = sangue.xml.Options {
+        max_input_bytes: 8_388_608u32
+        max_depth: 128u32
+        max_nodes: 200_000u32
+        max_attributes_per_element: 64u32
+        max_name_bytes: 256u32
+        max_token_bytes: 1_048_576u32
+        max_entity_depth: 8u32
+        max_entity_declarations: 0u32
+        entity_activation_bytes: 262_144u32
+        entity_max_amplification: 20u32
+        max_entity_expansion_bytes: 16_777_216u32
+        external_entities: sangue.xml.ExternalEntities.Forbid
+    }
+    /// Maximum number of items (RSS) or entries (Atom) in one feed.
+    pub max_items: u32 = 1_000
+    /// Maximum size in bytes of one assembled field or serialized XHTML fragment.
+    pub max_field_bytes: u32 = 1_048_576
+    /// Reject a DOCTYPE declaration in the prolog before XML parsing.
+    pub reject_doctype: bool = true
+    /// Enforce required elements and valid dates, not only XML well-formedness.
+    pub strict: bool = false
+}
+
+/// The default hardened parse options.
+pub fn Options.default() -> Options {
+    Options {}
+}
+
+/// Options for the feed writers.
+@derive(Copy)
+pub struct WriteOptions {
+    /// Feed format to write; `.None` writes `feed.format`.
+    pub format: Option<Format> = .None
+    /// Emit `<?xml version="1.0" encoding="UTF-8"?>` before the document.
+    pub declaration: bool = true
+}
+
+/// The default writer options.
+pub fn WriteOptions.default() -> WriteOptions {
+    WriteOptions {}
+}

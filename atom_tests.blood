@@ -1,0 +1,304 @@
+/// Atom 1.0 (RFC 4287) parser tests.
+namespace sangue.syndication
+
+priv fn atom_minimal() -> str {
+    r#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Example Feed</title>
+  <link href="https://example.com/feed.xml" rel="self"/>
+  <link href="https://example.com/"/>
+  <id>urn:uuid:60a76c80-d399-11d9-b93C-0003939e0af6</id>
+  <updated>2003-12-13T18:30:02Z</updated>
+  <author>
+    <name>John Doe</name>
+    <email>johndoe@example.com</email>
+    <uri>https://example.com/johndoe</uri>
+  </author>
+  <entry>
+    <title>Atom-Powered Robots Run Amok</title>
+    <link href="https://example.com/2003/12/13/atom03" rel="alternate"/>
+    <id>urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6a</id>
+    <updated>2003-12-13T18:30:02Z</updated>
+    <summary>Some text.</summary>
+  </entry>
+</feed>"#
+}
+
+priv fn atom_full() -> str {
+    r#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xml:lang="en" xml:base="https://example.com/blog/">
+  <title type="text">Atom Full</title>
+  <subtitle type="html">&lt;em&gt;All&lt;/em&gt; the things</subtitle>
+  <id>urn:uuid:feed-1</id>
+  <updated>2026-01-02T03:04:05.125+02:00</updated>
+  <rights>Copyright 2026</rights>
+  <generator uri="https://gen.example/" version="1.2">Gen</generator>
+  <icon>https://example.com/icon.png</icon>
+  <logo>https://example.com/logo.png</logo>
+  <link href="https://example.com/blog/feed.atom" rel="self" type="application/atom+xml"/>
+  <link href="https://example.com/blog/" rel="alternate" title="Home" hreflang="en"/>
+  <link href="https://example.com/related" rel="related"/>
+  <author><name>Ada</name><uri>https://example.com/ada</uri><email>ada@example.com</email></author>
+  <contributor><name>Grace</name></contributor>
+  <category term="tech" scheme="https://example.com/cats" label="Technology"/>
+  <dc:creator>Ada</dc:creator>
+  <entry xml:lang="fr" xml:base="https://example.com/blog/posts/">
+    <title type="html">&lt;b&gt;Titre&lt;/b&gt; &amp;amp; plus</title>
+    <id>urn:uuid:entry-1</id>
+    <updated>2026-01-01T00:00:00Z</updated>
+    <published>2025-12-31T23:59:59+01:00</published>
+    <link href="post-1" rel="alternate" type="text/html"/>
+    <link href="enclosure.mp3" rel="enclosure" type="audio/mpeg" length="456"/>
+    <author><name>Ada</name></author>
+    <contributor><name>Grace</name></contributor>
+    <category term="news"/>
+    <content type="html">&lt;p&gt;Hello &lt;b&gt;world&lt;/b&gt;&lt;/p&gt;</content>
+    <summary>Short summary</summary>
+    <rights>Entry rights</rights>
+    <source>
+      <id>urn:uuid:source</id>
+      <title>Source Feed</title>
+      <updated>2025-01-01T00:00:00Z</updated>
+      <author><name>Other</name></author>
+      <link href="https://other.example/feed"/>
+    </source>
+  </entry>
+  <entry>
+    <title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><b>X</b> is <i>bold</i> &amp; fine</div></title>
+    <id>urn:uuid:entry-2</id>
+    <updated>2026-01-02T00:00:00Z</updated>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p class="lead">Hi <a href="https://example.com/link" rel="nofollow">there</a> <x:tag xmlns:x="urn:demo" x:attr="1"/></p></div></content>
+  </entry>
+  <entry>
+    <title>Out of line</title>
+    <id>urn:uuid:entry-3</id>
+    <updated>2026-01-03T00:00:00Z</updated>
+    <link href="https://example.com/media/episode.mp3"/>
+    <content type="audio/mpeg" src="https://example.com/media/episode.mp3"/>
+    <summary>Listen</summary>
+    <dc:subject>audio</dc:subject>
+  </entry>
+</feed>"#
+}
+
+test "parses a minimal Atom 1.0 feed" {
+    let feed: Feed = parse(atom_minimal())?
+    assert feed.format is .Atom
+    assert feed.title is .Some(t) && t.value == "Example Feed" && t.kind is .Text
+    assert feed.link is .Some(l) && l == "https://example.com/"
+    assert feed.updated is .Some(u) && u == ts_of("2003-12-13T18:30:02Z")
+    assert feed.atom is .Some(a) && a.id is .Some(id) && id == "urn:uuid:60a76c80-d399-11d9-b93C-0003939e0af6"
+    assert feed.links.len() == 2u64
+    assert feed.links[0].rel is .Some(r) && r == "self"
+    assert feed.links[0].href == "https://example.com/feed.xml"
+    assert feed.links[1].rel is .None
+    assert feed.authors.len() == 1u64
+    assert feed.authors[0].name is .Some(n) && n == "John Doe"
+    assert feed.authors[0].email is .Some(e) && e == "johndoe@example.com"
+    assert feed.authors[0].uri is .Some(uri) && uri == "https://example.com/johndoe"
+    assert feed.items.len() == 1u64
+    let item = feed.items[0]
+    assert item.id is .Some(i) && i == "urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6a"
+    assert item.title is .Some(it) && it.value == "Atom-Powered Robots Run Amok"
+    assert item.link is .Some(il) && il == "https://example.com/2003/12/13/atom03"
+    assert item.updated is .Some(iu) && iu == ts_of("2003-12-13T18:30:02Z")
+    assert item.summary is .Some(s) && s.value == "Some text." && s.kind is .Text
+    assert item.links.len() == 1u64
+    assert feed.rss is .None
+}
+
+test "parses a prefixed Atom feed" {
+    let src = r#"<a:feed xmlns:a="http://www.w3.org/2005/Atom">
+        <a:title>Prefixed</a:title>
+        <a:id>urn:x</a:id>
+        <a:updated>2026-01-01T00:00:00Z</a:updated>
+        <a:author><a:name>Ada</a:name></a:author>
+        <a:entry>
+          <a:title>E</a:title>
+          <a:id>urn:e</a:id>
+          <a:updated>2026-01-01T00:00:00Z</a:updated>
+          <a:summary>Hi</a:summary>
+        </a:entry>
+    </a:feed>"#
+    let feed: Feed = parse(src)?
+    assert feed.format is .Atom
+    assert feed.title is .Some(t) && t.value == "Prefixed"
+    assert feed.items.len() == 1u64
+    assert feed.items[0].title is .Some(it) && it.value == "E"
+}
+
+test "parses full Atom feed metadata" {
+    let feed: Feed = parse(atom_full())?
+    assert feed.language is .Some(l) && l == "en"
+    assert feed.atom is .Some(a) && a.base is .Some(b) && b == "https://example.com/blog/"
+    assert feed.description is .Some(sub) && sub.kind is .Html && sub.value == "<em>All</em> the things"
+    assert feed.updated is .Some(u) && u == ts_of("2026-01-02T01:04:05.125Z")
+    assert feed.copyright is .Some(c) && c.value == "Copyright 2026"
+    assert feed.generator is .Some(g) && g.name == "Gen" && g.uri is .Some(gu) && gu == "https://gen.example/"
+    assert feed.generator is .Some(g2) && g2.version is .Some(gv) && gv == "1.2"
+    assert feed.atom is .Some(a2) && a2.icon is .Some(ic) && ic == "https://example.com/icon.png"
+    assert feed.image is .Some(img) && img.url == "https://example.com/logo.png"
+    assert feed.links.len() == 3u64
+    assert feed.links[1].title is .Some(lt) && lt == "Home"
+    assert feed.links[1].hreflang is .Some(lh) && lh == "en"
+    assert feed.links[1].mime_type is .None
+    assert feed.link is .Some(home) && home == "https://example.com/blog/"
+    assert feed.authors.len() == 1u64
+    assert feed.contributors.len() == 1u64
+    assert feed.contributors[0].name is .Some(cn) && cn == "Grace"
+    assert feed.categories.len() == 1u64
+    assert feed.categories[0].term == "tech"
+    assert feed.categories[0].scheme is .Some(cs) && cs == "https://example.com/cats"
+    assert feed.categories[0].label is .Some(cl) && cl == "Technology"
+    assert feed.dublin_core.len() == 1u64
+    assert feed.dublin_core[0].name == "creator" && feed.dublin_core[0].value == "Ada"
+}
+
+test "parses full Atom entries" {
+    let feed: Feed = parse(atom_full())?
+    assert feed.items.len() == 3u64
+    let e1 = feed.items[0]
+    assert e1.title is .Some(t) && t.kind is .Html && t.value == "<b>Titre</b> &amp; plus"
+    assert e1.id is .Some(id) && id == "urn:uuid:entry-1"
+    assert e1.updated is .Some(u) && u == ts_of("2026-01-01T00:00:00Z")
+    assert e1.published is .Some(p) && p == ts_of("2025-12-31T22:59:59Z")
+    assert e1.link is .Some(l) && l == "post-1"
+    assert e1.links.len() == 2u64
+    assert e1.links[1].rel is .Some(r) && r == "enclosure"
+    assert e1.enclosures.len() == 1u64
+    assert e1.enclosures[0].url == "enclosure.mp3"
+    assert e1.enclosures[0].mime_type is .Some(m) && m == "audio/mpeg"
+    assert e1.enclosures[0].length is .Some(len) && len == 456u64
+    assert e1.content is .Some(c) && c.media_type == "html" && c.value == "<p>Hello <b>world</b></p>"
+    assert e1.summary is .Some(s) && s.value == "Short summary"
+    assert e1.authors[0].name is .Some(an) && an == "Ada"
+    assert e1.categories[0].term == "news"
+    assert e1.atom is .Some(a) && a.base is .Some(ab) && ab == "https://example.com/blog/posts/"
+    assert e1.atom is .Some(a2) && a2.lang is .Some(al) && al == "fr"
+    assert e1.atom is .Some(a3) && a3.rights is .Some(ar) && ar.value == "Entry rights"
+    assert e1.atom is .Some(a4) && a4.source is .Some(src) && src.id is .Some(si) && si == "urn:uuid:source"
+    assert e1.atom is .Some(a5) && a5.source is .Some(src2) && src2.title is .Some(st) && st.value == "Source Feed"
+    assert e1.atom is .Some(a6) && a6.source is .Some(src3) && src3.authors[0].name is .Some(sn) && sn == "Other"
+    assert e1.atom is .Some(a7) && a7.source is .Some(src4) && src4.links[0].href == "https://other.example/feed"
+}
+
+test "parses Atom xhtml text constructs and content" {
+    let feed: Feed = parse(atom_full())?
+    let e2 = feed.items[1]
+    assert e2.title is .Some(t) && t.kind is .Xhtml
+    assert e2.title is .Some(t2) && t2.value == "<b>X</b> is <i>bold</i> &amp; fine"
+    assert e2.content is .Some(c) && c.media_type == "xhtml"
+    assert e2.content is .Some(c2) && c2.src is .None
+    assert e2.content is .Some(c3) && c3.value == "<p class=\"lead\">Hi <a href=\"https://example.com/link\" rel=\"nofollow\">there</a> <x:tag xmlns:x=\"urn:demo\" x:attr=\"1\"/></p>"
+}
+
+test "parses Atom out-of-line content and other MIME text" {
+    let feed: Feed = parse(atom_full())?
+    let e3 = feed.items[2]
+    assert e3.content is .Some(c) && c.media_type == "audio/mpeg"
+    assert e3.content is .Some(c2) && c2.src is .Some(s) && s == "https://example.com/media/episode.mp3"
+    assert e3.content is .Some(c3) && c3.value == ""
+    assert e3.summary is .Some(sm) && sm.value == "Listen"
+    assert e3.link is .Some(l) && l == "https://example.com/media/episode.mp3"
+    assert e3.dublin_core.len() == 1u64 && e3.dublin_core[0].name == "subject"
+}
+
+test "parses Atom content variants" {
+    let src = r#"<feed xmlns="http://www.w3.org/2005/Atom">
+      <id>urn:x</id><title>T</title><updated>2026-01-01T00:00:00Z</updated>
+      <author><name>A</name></author>
+      <entry>
+        <id>urn:1</id><title>text</title><updated>2026-01-01T00:00:00Z</updated>
+        <content>Plain &lt;not markup&gt;</content>
+        <link href="https://example.com/1"/>
+      </entry>
+      <entry>
+        <id>urn:2</id><title>json</title><updated>2026-01-01T00:00:00Z</updated>
+        <content type="application/json">{"a":1}</content>
+        <link href="https://example.com/2"/>
+      </entry>
+    </feed>"#
+    let feed: Feed = parse(src)?
+    assert feed.items[0].content is .Some(c) && c.media_type == "text" && c.value == "Plain <not markup>"
+    assert feed.items[1].content is .Some(c2) && c2.media_type == "application/json" && c2.value == "{\"a\":1}"
+}
+
+test "parses a standalone Atom entry document" {
+    let src = r#"<entry xmlns="http://www.w3.org/2005/Atom">
+      <title>Only Entry</title>
+      <id>urn:entry</id>
+      <updated>2026-01-01T00:00:00Z</updated>
+      <summary>S</summary>
+    </entry>"#
+    let feed: Feed = parse(src)?
+    assert feed.format is .Atom
+    assert feed.title is .None
+    assert feed.items.len() == 1u64
+    assert feed.items[0].title is .Some(t) && t.value == "Only Entry"
+    assert feed.atom is .Some(a) && a.id is .None
+}
+
+test "Atom foreign markup is ignored for core fields" {
+    let src = r#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:foo="urn:foo">
+      <id>urn:x</id><title>Real Title</title><updated>2026-01-01T00:00:00Z</updated>
+      <author><name>A</name></author>
+      <foo:title>Not this</foo:title>
+      <entry>
+        <id>urn:1</id><title>E</title><updated>2026-01-01T00:00:00Z</updated>
+        <summary>S</summary>
+        <foo:summary>Not this either</foo:summary>
+      </entry>
+    </feed>"#
+    let feed: Feed = parse(src)?
+    assert feed.title is .Some(t) && t.value == "Real Title"
+    assert feed.items[0].title is .Some(et) && et.value == "E"
+    assert feed.items[0].summary is .Some(es) && es.value == "S"
+}
+
+test "Atom dates: fractional seconds, offsets, and lenient invalid handling" {
+    let src = r#"<feed xmlns="http://www.w3.org/2005/Atom">
+      <id>urn:x</id><title>T</title><updated>2026-01-01T00:00:00.5Z</updated>
+      <author><name>A</name></author>
+      <entry><id>urn:1</id><title>a</title><updated>2026-01-01T02:00:00+02:00</updated><summary>x</summary></entry>
+      <entry><id>urn:2</id><title>b</title><updated>bogus</updated><summary>x</summary></entry>
+    </feed>"#
+    let feed: Feed = parse(src)?
+    assert feed.updated is .Some(u) && u == ts_of("2026-01-01T00:00:00.5Z")
+    assert feed.items[0].updated is .Some(t) && t == ts_of("2026-01-01T00:00:00Z")
+    assert feed.items[1].updated is .None
+}
+
+test "Atom links: missing href is skipped leniently, missing rel is alternate" {
+    let src = r#"<feed xmlns="http://www.w3.org/2005/Atom">
+      <id>urn:x</id><title>T</title><updated>2026-01-01T00:00:00Z</updated>
+      <author><name>A</name></author>
+      <link rel="self"/>
+      <link href="https://example.com/home"/>
+    </feed>"#
+    let feed: Feed = parse(src)?
+    assert feed.links.len() == 1u64
+    assert feed.links[0].href == "https://example.com/home"
+    assert feed.link is .Some(l) && l == "https://example.com/home"
+}
+
+test "Atom category without term is skipped leniently" {
+    let src = r#"<feed xmlns="http://www.w3.org/2005/Atom">
+      <id>urn:x</id><title>T</title><updated>2026-01-01T00:00:00Z</updated>
+      <author><name>A</name></author>
+      <category label="no term"/>
+      <category term="ok"/>
+    </feed>"#
+    let feed: Feed = parse(src)?
+    assert feed.categories.len() == 1u64
+    assert feed.categories[0].term == "ok"
+}
+
+test "Atom xhtml without a div falls back leniently" {
+    let src = r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>urn:x</id>
+      <title type="xhtml">bare text</title>
+      <updated>2026-01-01T00:00:00Z</updated>
+      <author><name>A</name></author>
+    </feed>"#
+    let feed: Feed = parse(src)?
+    assert feed.title is .Some(t) && t.kind is .Text && t.value == "bare text"
+}

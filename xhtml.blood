@@ -1,0 +1,185 @@
+/// XHTML fragment serializer for Atom `type="xhtml"` text constructs and
+/// content. It walks a `sangue.xml.Document` subtree and writes well-formed
+/// markup, declaring namespaces only where the subtree needs a new binding.
+namespace sangue.syndication
+
+priv struct NsBind {
+    prefix: str,
+    uri: str,
+}
+
+priv struct NsWriter {
+    /// Binding history, newest last; the first entry is the default XHTML
+    /// namespace that the wrapping div establishes. Lookups scan backward,
+    /// so a scope is just a history mark that a restore truncates to.
+    history: Vec<NsBind>,
+}
+
+priv fn NsWriter.new() -> NsWriter {
+    NsWriter { history: [NsBind { prefix: "", uri: NS_XHTML.clone() }] }
+}
+
+priv fn NsWriter.lookup(w: NsWriter, prefix: str) -> Option<str> {
+    let i: u64 = w.history.len()
+    while i > 0u64 {
+        i -= 1u64
+        if w.history[i].prefix == prefix {
+            return .Some(w.history[i].uri.clone())
+        }
+    }
+    .None
+}
+
+priv fn NsWriter.bind(mut w: NsWriter, prefix: str, uri: str) {
+    w.history.push(NsBind { prefix: prefix.clone(), uri: uri.clone() })
+}
+
+priv fn NsWriter.mark(w: NsWriter) -> u64 {
+    w.history.len()
+}
+
+priv fn NsWriter.restore(mut w: NsWriter, mark: u64) {
+    w.history.truncate(mark)
+}
+
+/// Serializes the children of `parent` as an XHTML markup fragment.
+///
+/// The fragment is meant to sit inside `<div xmlns="http://www.w3.org/1999/xhtml">`,
+/// which is the initial default namespace assumed here. Exceeding
+/// `max_field_bytes` fails with `.LimitExceeded { limit: .FieldBytes }`.
+priv fn serialize_children(doc: sangue.xml.Document, parent: sangue.xml.NodeId, max_field_bytes: u32) -> str fails { Error } {
+    let out: str = std.text.with_capacity(64u64)
+    let w: NsWriter = NsWriter.new()
+    serialize_child_list(doc, doc.first_child(parent), mut w, mut out, max_field_bytes)?
+    out
+}
+
+priv fn serialize_child_list(doc: sangue.xml.Document, first: Option<sangue.xml.NodeId>, mut w: NsWriter, mut out: str, max_field_bytes: u32) -> () fails { Error } {
+    let cur: Option<sangue.xml.NodeId> = first
+    while true {
+        if cur is .Some(id) {
+            serialize_node(doc, id, mut w, mut out, max_field_bytes)?
+            cur = doc.next_sibling(id)
+        } else {
+            break
+        }
+    }
+}
+
+priv fn serialize_node(doc: sangue.xml.Document, id: sangue.xml.NodeId, mut w: NsWriter, mut out: str, max_field_bytes: u32) -> () fails { Error } {
+    let kind: sangue.xml.NodeKind = doc.kind(id)
+    if kind is .Element {
+        serialize_element(doc, id, mut w, mut out, max_field_bytes)?
+    } else if kind is .Text {
+        push_text(mut out, doc.value(id))
+    } else if kind is .Comment {
+        out.push("<!--")
+        out.push(doc.value(id))
+        out.push("-->")
+    } else if kind is .Pi {
+        out.push("<?")
+        out.push(doc.local_name(id))
+        let data: str = doc.value(id)
+        if data != "" {
+            out.push(" ")
+            out.push(data)
+        }
+        out.push("?>")
+    }
+    if out.len() > max_field_bytes.to_u64() {
+        fail error_at(doc, id, .LimitExceeded { limit: .FieldBytes }, "XHTML content exceeds the max_field_bytes limit")
+    }
+}
+
+priv fn serialize_element(doc: sangue.xml.Document, id: sangue.xml.NodeId, mut w: NsWriter, mut out: str, max_field_bytes: u32) -> () fails { Error } {
+    let q: sangue.xml.QName = doc.name(id)
+    let mark: u64 = w.mark()
+    out.push("<")
+    if q.prefix != "" {
+        out.push(q.prefix)
+        out.push(":")
+    }
+    out.push(q.local)
+    if q.prefix == "" {
+        let cur: Option<str> = w.lookup("")
+        let same: bool = match cur {
+            .Some(u) => u == q.uri,
+            .None => false,
+        }
+        if !same {
+            out.push(" xmlns=\"")
+            push_attr(mut out, q.uri)
+            out.push("\"")
+            w.bind("", q.uri)
+        }
+    } else if q.prefix != "xml" {
+        let cur: Option<str> = w.lookup(q.prefix)
+        let same: bool = match cur {
+            .Some(u) => u == q.uri,
+            .None => false,
+        }
+        if !same {
+            out.push(" xmlns:")
+            out.push(q.prefix)
+            out.push("=\"")
+            push_attr(mut out, q.uri)
+            out.push("\"")
+            w.bind(q.prefix, q.uri)
+        }
+    }
+    let count: u64 = doc.attr_count(id)
+    for i in 0..count {
+        let maybe: Option<sangue.xml.Attr> = doc.attr_at(id, i)
+        if maybe is .Some(a) {
+            if a.prefix == "" {
+                out.push(" ")
+                out.push(a.local)
+                out.push("=\"")
+                push_attr(mut out, a.value)
+                out.push("\"")
+            } else if a.prefix == "xml" {
+                out.push(" xml:")
+                out.push(a.local)
+                out.push("=\"")
+                push_attr(mut out, a.value)
+                out.push("\"")
+            } else {
+                let cur: Option<str> = w.lookup(a.prefix)
+                let same: bool = match cur {
+                    .Some(u) => u == a.uri,
+                    .None => false,
+                }
+                if !same {
+                    out.push(" xmlns:")
+                    out.push(a.prefix)
+                    out.push("=\"")
+                    push_attr(mut out, a.uri)
+                    out.push("\"")
+                    w.bind(a.prefix, a.uri)
+                }
+                out.push(" ")
+                out.push(a.prefix)
+                out.push(":")
+                out.push(a.local)
+                out.push("=\"")
+                push_attr(mut out, a.value)
+                out.push("\"")
+            }
+        }
+    }
+    let first: Option<sangue.xml.NodeId> = doc.first_child(id)
+    if first is .None {
+        out.push("/>")
+    } else {
+        out.push(">")
+        serialize_child_list(doc, first, mut w, mut out, max_field_bytes)?
+        out.push("</")
+        if q.prefix != "" {
+            out.push(q.prefix)
+            out.push(":")
+        }
+        out.push(q.local)
+        out.push(">")
+    }
+    w.restore(mark)
+}

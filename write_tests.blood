@@ -1,0 +1,190 @@
+/// Writer tests: exact output, round trips, escaping, cross-format output,
+/// and options.
+namespace sangue.syndication
+
+test "writes a minimal RSS feed exactly" {
+    let feed: Feed = parse(rss_minimal())?
+    let out: str = write_rss(feed)
+    let want = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>Example Feed</title><link>https://example.com/</link><description>A &lt;b&gt;sample&lt;/b&gt; feed</description></channel></rss>"
+    assert out == want
+}
+
+test "RSS full feed round-trips through write_rss and parse" {
+    let feed: Feed = parse(rss_full())?
+    let out: str = write_rss(feed)
+    assert out.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"")
+    let back: Feed = parse(out)?
+    assert back == feed
+}
+
+test "RSS extensions round-trip through write_rss and parse" {
+    let feed: Feed = parse(rss_extensions())?
+    let back: Feed = parse(write_rss(feed))?
+    assert back == feed
+}
+
+test "Atom full feed round-trips through write_atom and parse" {
+    let feed: Feed = parse(atom_full())?
+    let out: str = write_atom(feed)
+    assert out.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"")
+    let back: Feed = parse(out)?
+    assert back == feed
+}
+
+test "Atom minimal feed round-trips through write_atom and parse" {
+    let feed: Feed = parse(atom_minimal())?
+    let back: Feed = parse(write_atom(feed))?
+    assert back == feed
+}
+
+test "writer emits namespaces only when extensions use them" {
+    let feed: Feed = parse(rss_minimal())?
+    let out: str = write_rss(feed)
+    assert !out.contains("xmlns:content=")
+    assert !out.contains("xmlns:dc=")
+    assert !out.contains("xmlns:itunes=")
+    assert !out.contains("xmlns:media=")
+    assert !out.contains("xmlns:atom=")
+    let ext: str = write_rss(parse(rss_extensions())?)
+    assert ext.contains("xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"")
+    assert ext.contains("xmlns:dc=\"http://purl.org/dc/elements/1.1/\"")
+    assert ext.contains("xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\"")
+    assert ext.contains("xmlns:media=\"http://search.yahoo.com/mrss/\"")
+    assert ext.contains("xmlns:atom=\"http://www.w3.org/2005/Atom\"")
+}
+
+test "write options: declaration, format override, and write()" {
+    let feed: Feed = parse(rss_minimal())?
+    let no_decl: str = write_with(feed, WriteOptions { declaration: false })
+    assert no_decl.starts_with("<rss version=\"2.0\"")
+    let atom_out: str = write_with(feed, WriteOptions { format: .Some(.Atom) })
+    assert atom_out.contains("<feed xmlns=\"http://www.w3.org/2005/Atom\"")
+    assert write(feed).starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss")
+    let atom_feed: Feed = parse(atom_minimal())?
+    assert write(atom_feed).contains("<feed xmlns=\"http://www.w3.org/2005/Atom\"")
+    let as_rss: str = write_with(atom_feed, WriteOptions { format: .Some(.Rss) })
+    assert as_rss.contains("<rss version=\"2.0\"")
+}
+
+test "writer escapes text and drops characters XML forbids" {
+    let feed: Feed = parse(rss_minimal())?
+    let item: Item = empty_item()
+    item.title = .Some(Text { value: "a&b<c>]]>\"q\"\r\n\t\u{1}\u{FFFE} end", kind: .Text })
+    item.link = .Some("https://example.com/?a=1&b=2")
+    feed.items.push(item)
+    let out: str = write_rss(feed)
+    assert out.contains("<title>a&amp;b&lt;c&gt;]]&gt;\"q\"&#13;\n\t end</title>")
+    assert out.contains("<link>https://example.com/?a=1&amp;b=2</link>")
+    let back: Feed = parse(out)?
+    assert back.items.len() == 1u64
+    assert back.items[0].title is .Some(t) && t.value == "a&b<c>]]>\"q\"\r\n\t end"
+    assert back.items[0].link is .Some(l) && l == "https://example.com/?a=1&b=2"
+}
+
+test "writer escaping prevents markup injection from model strings" {
+    let feed: Feed = parse(rss_minimal())?
+    let item: Item = empty_item()
+    item.title = .Some(Text { value: "<script>alert(1)</script>", kind: .Text })
+    feed.items.push(item)
+    let out: str = write_rss(feed)
+    assert out.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+    assert !out.contains("<script>")
+    let back: Feed = parse(out)?
+    assert back.items[0].title is .Some(t) && t.value == "<script>alert(1)</script>"
+    assert back.items.len() == 1u64
+}
+
+test "Atom attributes preserve quotes, tabs, and line breaks" {
+    let feed: Feed = parse(atom_minimal())?
+    let href_value = "https://example.com/a?x=1&y=\"2\"\t\r\n"
+    feed.links.push(Link { href: href_value.clone(), rel: .Some("related"), mime_type: .None, hreflang: .None, title: .Some("a<b>\"c\""), length: .None })
+    let out: str = write_atom(feed)
+    assert out.contains("href=\"https://example.com/a?x=1&amp;y=&quot;2&quot;&#9;&#13;&#10;\"")
+    assert out.contains("title=\"a&lt;b&gt;&quot;c&quot;\"")
+    let back: Feed = parse(out)?
+    assert back.links.len() == feed.links.len()
+    let added = back.links[back.links.len() - 1u64]
+    assert added.href == href_value
+    assert added.title is .Some(t) && t == "a<b>\"c\""
+}
+
+test "Dublin Core term names that are not XML names are skipped" {
+    let feed: Feed = parse(rss_minimal())?
+    feed.dublin_core.push(DcTerm { name: "creator", value: "Ada" })
+    feed.dublin_core.push(DcTerm { name: "bad name><x", value: "nope" })
+    let out: str = write_rss(feed)
+    assert out.contains("<dc:creator>Ada</dc:creator>")
+    assert !out.contains("bad name")
+    let back: Feed = parse(out)?
+    assert back.dublin_core.len() == 1u64
+    assert back.dublin_core[0].name == "creator"
+}
+
+test "RSS feed writes as Atom and keeps core fields" {
+    let feed: Feed = parse(rss_full())?
+    let out: str = write_atom(feed)
+    let back: Feed = parse(out)?
+    assert back.format is .Atom
+    assert back.title is .Some(t) && t.value == "Full Feed"
+    assert back.description is .Some(d) && d.kind is .Html && d.value == "Everything"
+    assert back.link is .Some(l) && l == "https://example.com/"
+    assert back.language is .Some(lang) && lang == "en-us"
+    assert back.items.len() == 2u64
+    let first = back.items[0]
+    assert first.id is .Some(id) && id == "tag:example.com,2026:1"
+    assert first.title is .Some(ft) && ft.value == "First & Best"
+    assert first.link is .Some(fl) && fl == "https://example.com/1"
+    assert first.summary is .Some(fs) && fs.kind is .Html && fs.value == "<p>Hello <b>world</b></p>"
+    assert first.enclosures.len() == 1u64
+    assert first.enclosures[0].url == "https://example.com/a.mp3"
+    assert first.authors[0].name is .Some(an) && an == "Lawyer Boyer"
+    assert first.published is .Some(p) && p == ts_of("2002-09-07T02:00:01Z")
+}
+
+test "Atom feed writes as RSS and keeps core fields" {
+    let feed: Feed = parse(atom_full())?
+    let out: str = write_rss(feed)
+    let back: Feed = parse(out)?
+    assert back.format is .Rss
+    assert back.title is .Some(t) && t.value == "Atom Full"
+    assert back.link is .Some(l) && l == "https://example.com/blog/"
+    assert back.description is .Some(d) && d.value == "<em>All</em> the things"
+    assert back.items.len() == 3u64
+    let first = back.items[0]
+    assert first.id is .Some(id) && id == "urn:uuid:entry-1"
+    assert first.link is .Some(fl) && fl == "post-1"
+    assert first.summary is .Some(s) && s.value == "Short summary"
+    assert first.content is .Some(c) && c.media_type == "html" && c.value == "<p>Hello <b>world</b></p>"
+    assert first.enclosures.len() == 1u64
+    assert first.enclosures[0].url == "enclosure.mp3"
+    assert first.enclosures[0].length is .Some(n) && n == 456u64
+    assert first.published is .Some(p) && p == ts_of("2025-12-31T22:59:59Z")
+    assert first.authors[0].name is .Some(an) && an == "Ada"
+}
+
+test "iTunes duration formats as hours, minutes, and seconds" {
+    assert format_duration(3723u32) == "1:02:03"
+    assert format_duration(2730u32) == "45:30"
+    assert format_duration(59u32) == "0:59"
+    assert format_duration(0u32) == "0:00"
+    assert parse_duration_secs("3723") is .Some(a) && a == 3723u32
+    assert parse_duration_secs("1:02:03") is .Some(b) && b == 3723u32
+    assert parse_duration_secs("45:30") is .Some(c) && c == 2730u32
+    assert parse_duration_secs("1:2:3:4") is .None
+    assert parse_duration_secs("x") is .None
+}
+
+test "XHTML fragments keep namespaces across a write and parse" {
+    let src = r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>urn:x</id><title>T</title>
+      <updated>2026-01-01T00:00:00Z</updated><author><name>A</name></author>
+      <entry><id>urn:1</id><title>E</title><updated>2026-01-01T00:00:00Z</updated>
+        <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>Hello <span class="x">world</span><img src="a.png" alt="a &amp; b"/></p></div></content>
+        <link href="https://example.com/1"/>
+      </entry>
+    </feed>"#
+    let feed: Feed = parse(src)?
+    let back: Feed = parse(write_atom(feed))?
+    assert back == feed
+    assert back.items[0].content is .Some(c) && c.media_type == "xhtml"
+    assert back.items[0].content is .Some(c2) && c2.value == "<p>Hello <span class=\"x\">world</span><img src=\"a.png\" alt=\"a &amp; b\"/></p>"
+}

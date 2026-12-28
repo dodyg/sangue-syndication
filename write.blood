@@ -1,0 +1,79 @@
+/// Public writer entry points: write a `Feed` as RSS 2.0 or Atom 1.0.
+namespace sangue.syndication
+
+/// Writes `feed` in its own format (`feed.format`) with the default options.
+pub fn write(feed: Feed) -> str {
+    write_with(feed, WriteOptions {})
+}
+
+/// Writes `feed` as an RSS 2.0 document.
+pub fn write_rss(feed: Feed) -> str {
+    write_rss_with(feed, WriteOptions {})
+}
+
+/// Writes `feed` as an Atom 1.0 (RFC 4287) document.
+pub fn write_atom(feed: Feed) -> str {
+    write_atom_with(feed, WriteOptions {})
+}
+
+/// Writes `feed` in `options.format`, or in `feed.format` when that is `.None`.
+pub fn write_with(feed: Feed, options: WriteOptions) -> str {
+    let format: Format = feed.format
+    if options.format is .Some(f) {
+        format = f
+    }
+    if format is .Rss {
+        write_rss_with(feed, options)
+    } else {
+        write_atom_with(feed, options)
+    }
+}
+
+/// Appends the XML declaration unless `options.declaration` is off.
+priv fn write_declaration(mut out: str, options: WriteOptions) {
+    if options.declaration {
+        out.push("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+    }
+}
+
+/// Appends Dublin Core terms as `<dc:NAME>value</dc:NAME>`. Terms whose name
+/// is not a plain XML name are skipped, so model data never becomes markup.
+priv fn write_dc_terms(mut out: str, terms: Vec<DcTerm>) {
+    for term in terms {
+        if is_element_name(term.name) {
+            out.push("<dc:")
+            out.push(term.name)
+            out.push(">")
+            push_text(mut out, term.value)
+            out.push("</dc:")
+            out.push(term.name)
+            out.push(">")
+        }
+    }
+}
+
+/// Whether `terms` contains any term whose name can be emitted.
+priv fn has_dc_terms(terms: Vec<DcTerm>) -> bool {
+    for term in terms {
+        if is_element_name(term.name) {
+            return true
+        }
+    }
+    false
+}
+
+/// Appends an escaped-text element when `value` is `.Some`.
+priv fn push_opt_element(mut out: str, name: str, value: Option<str>) {
+    if value is .Some(v) {
+        push_element_text(mut out, name, v)
+    }
+}
+
+/// Appends ` attr="true"` or ` attr="false"`.
+priv fn push_bool_attr(mut out: str, attr: str, value: bool) {
+    out.push(" ")
+    out.push(attr)
+    out.push("=\"")
+    push_bool(mut out, value)
+    out.push("\"")
+}

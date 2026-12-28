@@ -1,0 +1,84 @@
+/// Tests for RSS 2.0 RFC 822 date parsing and formatting.
+namespace sangue.syndication
+
+priv fn instant_of(text: str) -> Option<std.time.Timestamp> {
+    let t: Result<std.time.Timestamp, std.Malformed> = try std.time.parse_rfc3339(text)
+    t.ok()
+}
+
+test "parses RFC 1123 date with GMT" {
+    let got: std.time.Timestamp = parse_rfc822("Sat, 07 Sep 2002 00:00:01 GMT") ?? std.time.Timestamp { ns: 0 }
+    let want: std.time.Timestamp = instant_of("2002-09-07T00:00:01Z") ?? std.time.Timestamp { ns: 1 }
+    assert got == want
+}
+
+test "formats RFC 822 date in GMT" {
+    let t: std.time.Timestamp = instant_of("2002-09-07T00:00:01Z") ?? std.time.Timestamp { ns: 0 }
+    assert format_rfc822(t) == "Sat, 07 Sep 2002 00:00:01 GMT"
+}
+
+test "parses numeric offsets and normalizes to UTC" {
+    let plus: std.time.Timestamp = parse_rfc822("Sat, 07 Sep 2002 02:00:01 +0200") ?? std.time.Timestamp { ns: 0 }
+    let want: std.time.Timestamp = instant_of("2002-09-07T00:00:01Z") ?? std.time.Timestamp { ns: 1 }
+    assert plus == want
+    let colon: std.time.Timestamp = parse_rfc822("Sat, 07 Sep 2002 02:00:01 +02:00") ?? std.time.Timestamp { ns: 0 }
+    assert colon == want
+    let minus: std.time.Timestamp = parse_rfc822("Fri, 06 Sep 2002 19:00:01 -0500") ?? std.time.Timestamp { ns: 0 }
+    assert minus == want
+}
+
+test "parses named US zones and UTC spellings" {
+    let want: std.time.Timestamp = instant_of("2002-09-07T00:00:01Z") ?? std.time.Timestamp { ns: 1 }
+    let edt: std.time.Timestamp = parse_rfc822("Fri, 06 Sep 2002 20:00:01 EDT") ?? std.time.Timestamp { ns: 0 }
+    assert edt == want
+    let ut: std.time.Timestamp = parse_rfc822("Sat, 07 Sep 2002 00:00:01 UT") ?? std.time.Timestamp { ns: 0 }
+    assert ut == want
+    let utc: std.time.Timestamp = parse_rfc822("Sat, 07 Sep 2002 00:00:01 UTC") ?? std.time.Timestamp { ns: 0 }
+    assert utc == want
+    let zulu: std.time.Timestamp = parse_rfc822("Sat, 07 Sep 2002 00:00:01 Z") ?? std.time.Timestamp { ns: 0 }
+    assert zulu == want
+}
+
+test "accepts common real-world variants" {
+    let want: std.time.Timestamp = instant_of("2002-09-07T00:00:01Z") ?? std.time.Timestamp { ns: 1 }
+    let no_weekday: std.time.Timestamp = parse_rfc822("07 Sep 2002 00:00:01 GMT") ?? std.time.Timestamp { ns: 0 }
+    assert no_weekday == want
+    let single_day: std.time.Timestamp = parse_rfc822("Sat, 7 Sep 2002 00:00:01 GMT") ?? std.time.Timestamp { ns: 0 }
+    assert single_day == want
+    let full_month: std.time.Timestamp = parse_rfc822("Saturday, 07 September 2002 00:00:01 GMT") ?? std.time.Timestamp { ns: 0 }
+    assert full_month == want
+    let no_seconds: std.time.Timestamp = parse_rfc822("Sat, 07 Sep 2002 00:00 GMT") ?? std.time.Timestamp { ns: 0 }
+    let no_seconds_want: std.time.Timestamp = instant_of("2002-09-07T00:00:00Z") ?? std.time.Timestamp { ns: 1 }
+    assert no_seconds == no_seconds_want
+    let spaces: std.time.Timestamp = parse_rfc822("  Sat,  07  Sep  2002  02:00:01  +0200  ") ?? std.time.Timestamp { ns: 0 }
+    assert spaces == want
+}
+
+test "two-digit years follow RFC 822" {
+    let a: std.time.Timestamp = parse_rfc822("Sat, 07 Sep 02 00:00:01 GMT") ?? std.time.Timestamp { ns: 0 }
+    let want_a: std.time.Timestamp = instant_of("2002-09-07T00:00:01Z") ?? std.time.Timestamp { ns: 1 }
+    assert a == want_a
+    let b: std.time.Timestamp = parse_rfc822("07 Sep 99 00:00:01 GMT") ?? std.time.Timestamp { ns: 0 }
+    let want_b: std.time.Timestamp = instant_of("1999-09-07T00:00:01Z") ?? std.time.Timestamp { ns: 1 }
+    assert b == want_b
+}
+
+test "rejects malformed dates" {
+    assert parse_rfc822("") is .None
+    assert parse_rfc822("not a date") is .None
+    assert parse_rfc822("Sat, 07 Sep 2002") is .None
+    assert parse_rfc822("Sat, 31 Feb 2002 00:00:01 GMT") is .None
+    assert parse_rfc822("Sat, 07 Foo 2002 00:00:01 GMT") is .None
+    assert parse_rfc822("Sat, 07 Sep 2002 25:00:01 GMT") is .None
+    assert parse_rfc822("Sat, 07 Sep 2002 00:61:01 GMT") is .None
+    assert parse_rfc822("Sat, 07 Sep 2002 00:00:01 XYZ") is .None
+    assert parse_rfc822("Sat, 07 Sep 2002 00:00:01 GMT junk") is .None
+    assert parse_rfc822("Sat, 07 Sep 2002 00:00:01 +2500") is .None
+    assert parse_rfc822("22 Jan 1000 00:00:00 GMT") is .None
+}
+
+test "round-trips formatting" {
+    let t: std.time.Timestamp = instant_of("2026-12-28T12:34:56Z") ?? std.time.Timestamp { ns: 0 }
+    let back: std.time.Timestamp = parse_rfc822(format_rfc822(t)) ?? std.time.Timestamp { ns: 1 }
+    assert back == t
+}

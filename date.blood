@@ -1,0 +1,257 @@
+/// RSS 2.0 date handling: RFC 822 (as updated by RFC 1123) parsing and
+/// formatting. Atom 1.0 dates are RFC 3339 and use `std.time.parse_rfc3339`
+/// and `std.time.format_rfc3339` directly.
+namespace sangue.syndication
+
+/// Parses an RSS 2.0 date such as `Sat, 07 Sep 2002 00:00:01 GMT`.
+///
+/// Accepts RFC 822 / RFC 1123 dates with the extensions feeds actually use:
+/// an optional weekday, a 1- or 2-digit day, a 2-digit year (`00`-`49` is
+/// 2000-2049, `50`-`99` is 1950-1999), a full or 3-letter month name, seconds
+/// omitted, `GMT` / `UT` / `UTC` / `Z`, the US zones (`EST`, `EDT`, `CST`,
+/// `CDT`, `MST`, `MDT`, `PST`, `PDT`), and numeric offsets as `+hhmm`, `+hh:mm`
+/// or `+hh`.
+///
+/// Returns `.None` when the text is not a date, or when the instant is outside
+/// `std.time.Timestamp` (1677-09-21T00:00:00Z to 2262-04-11T23:47:16Z).
+pub fn parse_rfc822(s: str) -> Option<std.time.Timestamp> {
+    let text: str = s.trim()
+    let b: [u8] = text
+    let n: u64 = b.len
+    if n == 0u64 {
+        return .None
+    }
+    let i: u64 = skip_spaces(b, 0u64)
+    if i < n && is_alpha(b[i]) {
+        while i < n && is_alpha(b[i]) {
+            i += 1u64
+        }
+        if i < n && b[i] == 0x2Cu8 {
+            i += 1u64
+        }
+        i = skip_spaces(b, i)
+    }
+    let (day, p1) = read_digits(b, i, 1u64, 2u64)?
+    i = skip_spaces(b, p1)
+    let (month, p2) = read_month(b, i)?
+    i = skip_spaces(b, p2)
+    let year_start: u64 = i
+    let (year_raw, p3) = read_digits(b, i, 2u64, 4u64)?
+    let year_digits: u64 = p3 - year_start
+    let year: i32 = if year_digits == 2u64 {
+        if year_raw < 50u64 {
+            (2000u64 + year_raw).to_i32()
+        } else {
+            (1900u64 + year_raw).to_i32()
+        }
+    } else if year_digits == 4u64 {
+        year_raw.to_i32()
+    } else {
+        return .None
+    }
+    i = skip_spaces(b, p3)
+    let (hour, minute, second, p4) = read_time(b, i)?
+    i = skip_spaces(b, p4)
+    let (offset, p5) = read_zone(b, i)?
+    i = skip_spaces(b, p5)
+    if i != n {
+        return .None
+    }
+    if day == 0u64 || day > 31u64 || month == 0u8 || month > 12u8 {
+        return .None
+    }
+    let checked: Result<std.time.Date, std.Malformed> = try std.time.date(year, std.time.Month(month), std.time.Day(day.to_u8()))
+    let d: std.time.Date = checked.ok()?
+    let days: i64 = std.time.days_from_civil(d)
+    let secs: i64 = days * 86400i64 + hour.to_i64() * 3600i64 + minute.to_i64() * 60i64 + second.to_i64() - offset
+    // Timestamp holds nanoseconds in an i64: 9223372036 seconds fit, 9223372037 do not.
+    if secs > 9223372036i64 || secs < -9223372036i64 {
+        return .None
+    }
+    let ns: i64 = secs * 1_000_000_000i64
+    .Some(std.time.Timestamp { ns })
+}
+
+/// Formats `t` as an RSS 2.0 date in GMT, such as `Sat, 07 Sep 2002 00:00:01 GMT`.
+pub fn format_rfc822(t: std.time.Timestamp) -> str {
+    let dt: std.time.DateTime = std.time.utc(t)
+    let out: str = std.text.with_capacity(32u64)
+    std.time.push_civil(mut out, dt, "%a, %d %b %Y %H:%M:%S GMT")
+    out
+}
+
+priv fn is_digit(c: u8) -> bool {
+    c >= 0x30u8 && c <= 0x39u8
+}
+
+priv fn is_alpha(c: u8) -> bool {
+    (c >= 0x41u8 && c <= 0x5Au8) || (c >= 0x61u8 && c <= 0x7Au8)
+}
+
+priv fn is_space(c: u8) -> bool {
+    c == 0x20u8 || c == 0x09u8 || c == 0x0Au8 || c == 0x0Du8
+}
+
+priv fn skip_spaces(b: [u8], at: u64) -> u64 {
+    let n: u64 = b.len
+    let i: u64 = at
+    while i < n && is_space(b[i]) {
+        i += 1u64
+    }
+    i
+}
+
+priv fn read_digits(b: [u8], at: u64, min: u64, max: u64) -> Option<(u64, u64)> {
+    let n: u64 = b.len
+    let i: u64 = at
+    let v: u64 = 0u64
+    while i < n && is_digit(b[i]) && (i - at) < max {
+        v = v * 10u64 + (b[i] - 0x30u8).to_u64()
+        i += 1u64
+    }
+    if (i - at) < min {
+        return .None
+    }
+    .Some((v, i))
+}
+
+priv fn read_month(b: [u8], at: u64) -> Option<(u8, u64)> {
+    let n: u64 = b.len
+    let key: str = std.text.with_capacity(4u64)
+    let i: u64 = at
+    while i < n && is_alpha(b[i]) && (i - at) < 3u64 {
+        std.text.push_scalar(mut key, std.text.ascii_lower(b[i]).to_u64().to_u32())
+        i += 1u64
+    }
+    if (i - at) < 3u64 {
+        return .None
+    }
+    while i < n && is_alpha(b[i]) && (i - at) < 12u64 {
+        i += 1u64
+    }
+    let m: u8 = if key == "jan" {
+        1u8
+    } else if key == "feb" {
+        2u8
+    } else if key == "mar" {
+        3u8
+    } else if key == "apr" {
+        4u8
+    } else if key == "may" {
+        5u8
+    } else if key == "jun" {
+        6u8
+    } else if key == "jul" {
+        7u8
+    } else if key == "aug" {
+        8u8
+    } else if key == "sep" {
+        9u8
+    } else if key == "oct" {
+        10u8
+    } else if key == "nov" {
+        11u8
+    } else if key == "dec" {
+        12u8
+    } else {
+        return .None
+    }
+    .Some((m, i))
+}
+
+priv fn read_time(b: [u8], at: u64) -> Option<(u64, u64, u64, u64)> {
+    let n: u64 = b.len
+    let (hh, p1) = read_digits(b, at, 1u64, 2u64)?
+    if p1 >= n || b[p1] != 0x3Au8 {
+        return .None
+    }
+    let (mm, p2) = read_digits(b, p1 + 1u64, 1u64, 2u64)?
+    if hh > 23u64 || mm > 59u64 {
+        return .None
+    }
+    let sec: u64 = 0u64
+    let next: u64 = p2
+    if p2 < n && b[p2] == 0x3Au8 {
+        let (ss, p3) = read_digits(b, p2 + 1u64, 1u64, 2u64)?
+        if ss > 60u64 {
+            return .None
+        }
+        sec = ss
+        next = p3
+    }
+    .Some((hh, mm, sec, next))
+}
+
+priv fn read_zone(b: [u8], at: u64) -> Option<(i64, u64)> {
+    let n: u64 = b.len
+    if at >= n {
+        return .None
+    }
+    let c: u8 = b[at]
+    if c == 0x2Bu8 || c == 0x2Du8 {
+        let sign: i64 = if c == 0x2Bu8 { 1i64 } else { -1i64 }
+        let start: u64 = at + 1u64
+        let end: u64 = start
+        while end < n && is_digit(b[end]) && (end - start) < 4u64 {
+            end += 1u64
+        }
+        let count: u64 = end - start
+        if count == 0u64 {
+            return .None
+        }
+        let (raw, p1) = read_digits(b, start, count, count)?
+        let hh: u64 = 0u64
+        let mm: u64 = 0u64
+        let next: u64 = p1
+        if count == 1u64 || count == 2u64 {
+            hh = raw
+        } else if count == 4u64 {
+            hh = raw / 100u64
+            mm = raw % 100u64
+        } else {
+            return .None
+        }
+        if count == 2u64 && p1 < n && b[p1] == 0x3Au8 {
+            let (mins, p2) = read_digits(b, p1 + 1u64, 1u64, 2u64)?
+            mm = mins
+            next = p2
+        }
+        if hh > 23u64 || mm > 59u64 {
+            return .None
+        }
+        let secs: i64 = (hh * 3600u64 + mm * 60u64).to_i64()
+        return .Some((sign * secs, next))
+    }
+    if !is_alpha(c) {
+        return .None
+    }
+    let word: str = std.text.with_capacity(4u64)
+    let mut_i: u64 = at
+    while mut_i < n && is_alpha(b[mut_i]) && (mut_i - at) < 4u64 {
+        std.text.push_scalar(mut word, std.text.ascii_lower(b[mut_i]).to_u64().to_u32())
+        mut_i += 1u64
+    }
+    let is_utc: bool = word == "gmt" || word == "ut" || word == "utc" || word == "z"
+    let offset: i64 = if is_utc {
+        0i64
+    } else if word == "est" {
+        -18000i64
+    } else if word == "edt" {
+        -14400i64
+    } else if word == "cst" {
+        -21600i64
+    } else if word == "cdt" {
+        -18000i64
+    } else if word == "mst" {
+        -25200i64
+    } else if word == "mdt" {
+        -21600i64
+    } else if word == "pst" {
+        -28800i64
+    } else if word == "pdt" {
+        -25200i64
+    } else {
+        return .None
+    }
+    .Some((offset, mut_i))
+}

@@ -1,0 +1,68 @@
+/// Error codes and positioned diagnostics for feed parsing.
+namespace sangue.syndication
+
+/// Which limit was exceeded, either by our layer or by `sangue.xml`.
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum LimitKind {
+    InputBytes
+    Depth
+    Nodes
+    Attributes
+    NameBytes
+    TokenBytes
+    EntityDepth
+    EntityDeclarations
+    EntityExpansion
+    Items
+    FieldBytes
+}
+
+/// Classification of a feed parse failure.
+@derive(Copy, Eq, Show)
+pub enum ErrorCode {
+    /// An encoding or XML `Char` failure from `sangue.xml`.
+    Encoding { xml: sangue.xml.ErrorCode }
+    /// An XML well-formedness, namespace, or DTD syntax failure from `sangue.xml`.
+    Xml { xml: sangue.xml.ErrorCode }
+    /// An external or unresolved entity reference (`SkippedEntity` or `.Forbid`).
+    ExternalEntity
+    /// A DOCTYPE declaration appeared while `reject_doctype` is on.
+    DtdForbidden
+    /// The root element is neither `<rss>` nor an Atom 1.0 `<feed>` or `<entry>`.
+    NotAFeed
+    /// A recognized format this library does not parse (RSS 1.0 RDF, Atom 0.3).
+    UnsupportedVersion
+    /// A structurally required element is missing, or a `strict` requirement failed.
+    MissingElement
+    /// A required attribute is missing or a value is malformed under `strict`.
+    InvalidAttribute
+    /// A configured limit was exceeded.
+    LimitExceeded { limit: LimitKind }
+}
+
+/// A feed parse diagnostic.
+///
+/// `offset` is a 0-based byte offset into the normalized document text that
+/// `sangue.xml` parsed (BOM removed, line endings LF, UTF-8); `line` and
+/// `column` are 1-based. For errors raised before XML parsing (a forbidden
+/// DOCTYPE) the position is 0/1/1.
+@derive(Eq)
+pub struct Error {
+    pub code: ErrorCode
+    pub offset: u64
+    pub line: u64
+    pub column: u64
+    pub message: str
+}
+
+impl std.Show for Error {
+    fn show(e: Self, mut s: str) {
+        s.push("line ")
+        s.push_u64(e.line)
+        s.push(", column ")
+        s.push_u64(e.column)
+        s.push(": ")
+        s.push(e.message)
+    }
+}
