@@ -104,23 +104,32 @@ priv fn map_xml_limit(l: sangue.xml.LimitKind) -> LimitKind {
     }
 }
 
+/// The code-unit encoding of a prolog byte stream.
+@repr(u8)
+@derive(Copy, Eq)
+priv enum CodeUnit {
+    Byte
+    Utf16Le
+    Utf16Be
+}
+
 /// One UTF-16 code unit or byte from `b`, widened to a scalar; `0` past the end.
-priv fn unit_at(b: [u8], pos: u64, wide: bool, le: bool) -> u32 {
-    if wide {
-        if pos + 2u64 > b.len {
+priv fn unit_at(b: [u8], pos: u64, unit: CodeUnit) -> u32 {
+    if unit is .Byte {
+        if pos >= b.len {
             return 0u32
         }
-        let lo: u32 = b[pos].to_u64().to_u32()
-        let hi: u32 = b[pos + 1u64].to_u64().to_u32()
-        if le {
-            return lo | (hi << 8u32)
-        }
-        return (lo << 8u32) | hi
+        return b[pos].to_u64().to_u32()
     }
-    if pos >= b.len {
+    if pos + 2u64 > b.len {
         return 0u32
     }
-    b[pos].to_u64().to_u32()
+    let lo: u32 = b[pos].to_u64().to_u32()
+    let hi: u32 = b[pos + 1u64].to_u64().to_u32()
+    if unit is .Utf16Le {
+        return lo | (hi << 8u32)
+    }
+    (lo << 8u32) | hi
 }
 
 /// Reports whether the prolog of an XML document (before its root element)
@@ -137,40 +146,35 @@ priv fn prolog_has_doctype(bytes: [u8]) -> bool {
         return false
     }
     let start: u64 = 0u64
-    let wide: bool = false
-    let le: bool = false
+    let unit: CodeUnit = .Byte
     if n >= 3u64 && bytes[0] == 0xEFu8 && bytes[1] == 0xBBu8 && bytes[2] == 0xBFu8 {
         start = 3u64
     } else if n >= 2u64 && bytes[0] == 0xFFu8 && bytes[1] == 0xFEu8 {
-        wide = true
-        le = true
+        unit = .Utf16Le
         start = 2u64
     } else if n >= 2u64 && bytes[0] == 0xFEu8 && bytes[1] == 0xFFu8 {
-        wide = true
-        le = false
+        unit = .Utf16Be
         start = 2u64
     } else if n >= 2u64 && bytes[0] == 0x3Cu8 && bytes[1] == 0x00u8 {
-        wide = true
-        le = true
+        unit = .Utf16Le
     } else if n >= 2u64 && bytes[0] == 0x00u8 && bytes[1] == 0x3Cu8 {
-        wide = true
-        le = false
+        unit = .Utf16Be
     }
-    let step: u64 = if wide { 2u64 } else { 1u64 }
+    let step: u64 = if unit is .Byte { 1u64 } else { 2u64 }
     let pos: u64 = start
     while pos + step <= n {
-        let c: u32 = unit_at(bytes, pos, wide, le)
+        let c: u32 = unit_at(bytes, pos, unit)
         if c == 0x20u32 || c == 0x09u32 || c == 0x0Au32 || c == 0x0Du32 {
             pos += step
         } else if c == 0x3Cu32 {
-            let c2: u32 = unit_at(bytes, pos + step, wide, le)
+            let c2: u32 = unit_at(bytes, pos + step, unit)
             if c2 == 0x3Fu32 {
                 // XML declaration or processing instruction: skip to "?>"
                 pos += 2u64 * step
                 let closed: bool = false
                 while pos + step <= n && !closed {
-                    let d: u32 = unit_at(bytes, pos, wide, le)
-                    if d == 0x3Fu32 && unit_at(bytes, pos + step, wide, le) == 0x3Eu32 {
+                    let d: u32 = unit_at(bytes, pos, unit)
+                    if d == 0x3Fu32 && unit_at(bytes, pos + step, unit) == 0x3Eu32 {
                         pos += 2u64 * step
                         closed = true
                     } else {
@@ -178,15 +182,15 @@ priv fn prolog_has_doctype(bytes: [u8]) -> bool {
                     }
                 }
             } else if c2 == 0x21u32 {
-                let c3: u32 = unit_at(bytes, pos + 2u64 * step, wide, le)
-                let c4: u32 = unit_at(bytes, pos + 3u64 * step, wide, le)
+                let c3: u32 = unit_at(bytes, pos + 2u64 * step, unit)
+                let c4: u32 = unit_at(bytes, pos + 3u64 * step, unit)
                 if c3 == 0x2Du32 && c4 == 0x2Du32 {
                     // comment: skip to "-->"
                     pos += 4u64 * step
                     let closed: bool = false
                     while pos + step <= n && !closed {
-                        let d: u32 = unit_at(bytes, pos, wide, le)
-                        if d == 0x2Du32 && unit_at(bytes, pos + step, wide, le) == 0x2Du32 && unit_at(bytes, pos + 2u64 * step, wide, le) == 0x3Eu32 {
+                        let d: u32 = unit_at(bytes, pos, unit)
+                        if d == 0x2Du32 && unit_at(bytes, pos + step, unit) == 0x2Du32 && unit_at(bytes, pos + 2u64 * step, unit) == 0x3Eu32 {
                             pos += 3u64 * step
                             closed = true
                         } else {
@@ -198,7 +202,7 @@ priv fn prolog_has_doctype(bytes: [u8]) -> bool {
                     let wb: [u8] = word
                     let matched: bool = true
                     for i in 0..7u64 {
-                        if unit_at(bytes, pos + (2u64 + i) * step, wide, le) != wb[i].to_u64().to_u32() {
+                        if unit_at(bytes, pos + (2u64 + i) * step, unit) != wb[i].to_u64().to_u32() {
                             matched = false
                         }
                     }

@@ -71,8 +71,30 @@ priv fn is_code(err: Option<Error>, want: ErrorCode) -> bool {
     false
 }
 
-/// Encodes `s`'s bytes as UTF-16 LE or BE, optionally with a BOM.
-priv fn utf16_bytes(s: str, le: bool, bom: bool) -> Vec<u8> {
+/// Which UTF-16 byte order and BOM the test helper emits.
+@repr(u8)
+@derive(Copy, Eq)
+priv enum Utf16Form {
+    LeBom
+    Le
+    BeBom
+    Be
+}
+
+/// Encodes `s`'s bytes as UTF-16, in the byte order and BOM `form` names.
+priv fn utf16_bytes(s: str, form: Utf16Form) -> Vec<u8> {
+    let le: bool = match form {
+        .LeBom => true
+        .Le => true
+        .BeBom => false
+        .Be => false
+    }
+    let bom: bool = match form {
+        .LeBom => true
+        .Le => false
+        .BeBom => true
+        .Be => false
+    }
     let out: Vec<u8> = []
     if bom {
         if le {

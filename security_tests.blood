@@ -24,15 +24,15 @@ test "DOCTYPE mentioned in comments or processing instructions is allowed" {
 
 test "DOCTYPE inside a UTF-16 document is rejected too" {
     let src = r#"<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE rss><rss version="2.0"><channel><title>T</title><link>L</link><description>D</description></channel></rss>"#
-    let le: Vec<u8> = utf16_bytes(src, true, true)
+    let le: Vec<u8> = utf16_bytes(src, .LeBom)
     assert parse_bytes_err(le.view_of()) is .Some(e) && e.code is .DtdForbidden
-    let be: Vec<u8> = utf16_bytes(src, false, true)
+    let be: Vec<u8> = utf16_bytes(src, .BeBom)
     assert parse_bytes_err(be.view_of()) is .Some(e2) && e2.code is .DtdForbidden
     let good = r#"<?xml version="1.0" encoding="UTF-16"?><rss version="2.0"><channel><title>Hi</title><link>L</link><description>D</description></channel></rss>"#
-    let good_le: Vec<u8> = utf16_bytes(good, true, true)
+    let good_le: Vec<u8> = utf16_bytes(good, .LeBom)
     let feed: Feed = parse_bytes(good_le.view_of())?
     assert feed.title is .Some(t) && t.value == "Hi"
-    let good_be: Vec<u8> = utf16_bytes(good, false, false)
+    let good_be: Vec<u8> = utf16_bytes(good, .Be)
     let feed2: Feed = parse_bytes(good_be.view_of())?
     assert feed2.title is .Some(t2) && t2.value == "Hi"
 }

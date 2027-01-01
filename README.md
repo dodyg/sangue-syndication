@@ -31,7 +31,7 @@ member under `vendor/sangue-xml` (git submodule).
 | Package | `sangue_syndication` (repository root, `package.blood`) |
 | Namespace | `sangue.syndication` (no imports; call with full names) |
 | Version | `0.1.0` |
-| Toolchain | Blood 0.0.28 (`blood check`, `lint`, `test`, `bench` green) |
+| Toolchain | Blood 0.0.29 (`blood check`, `lint`, `test`, `bench` green) |
 | Capabilities | `caps: []` — no FFI, no host services, no I/O |
 | Dependency | `sangue_xml` — workspace member `vendor/sangue-xml` (git submodule, branch `feat/xml-parser`) |
 | Public entry points | `parse`, `parse_bytes`, `parse_with`, `parse_bytes_with`, `write`, `write_rss`, `write_atom`, `write_with`, `parse_rfc822`, `format_rfc822` |
@@ -349,7 +349,7 @@ blood bench -k bench_
   package's sibling tests; plain `blood test` in the workspace also runs the
   vendored `sangue-xml` tests.
 - `bench_tests.blood` benchmarks a generated 1000-item RSS 2.0 feed (~400 KB)
-  and a 1000-entry Atom 1.0 feed: roughly 10-25 ms to parse and 1.3-2 ms to
+  and a 1000-entry Atom 1.0 feed: roughly 10-25 ms to parse and 1-2 ms to
   write per iteration (`-O3`; medians vary with machine load).
 
 ## Repository layout
