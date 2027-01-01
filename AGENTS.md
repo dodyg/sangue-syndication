@@ -23,7 +23,7 @@ I/O); namespace `sangue.syndication`.
 
 ## Commands
 
-Run from the repository root (Blood 0.0.28+):
+Run from the repository root (Blood 0.0.29+):
 
 ```powershell
 blood check

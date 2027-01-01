@@ -24,10 +24,14 @@ Three read-only research scouts worked in parallel before implementation:
    string-building costs in Blood.
 
 Findings were then folded into the design below. The implementation is
-verified against Blood 0.0.28: `blood check`, `blood lint`, `blood test` (104
-tests) and `blood bench` are green, and the 0.0.28 removed/changed APIs
-(`crypto.openssl`, `tls.openssl`, `ui.Input.Wheel`, ...) do not apply here.
-`sangue-xml` was vendored as
+verified against Blood 0.0.29: `blood check`, `blood lint` (advice-only),
+`blood test` (104 tests) and `blood bench` are green, and none of the 0.0.29
+migration rules (`crypto.awslc`/`tls`/`ui` renames, `@sealed`, per-package
+lints) apply here. The 0.0.29 advice-level lints that name this package's
+public forwarding wrappers (`parse`, `parse_bytes`, `write`), the
+`Options.default()`/`WriteOptions.default()` helpers, and the vendored
+`sangue-xml` are kept as advice: those shapes match `sangue-xml`'s public API
+and `blood lint` exits 0 for advice-only output. `sangue-xml` was vendored as
 a git submodule under `vendor/sangue-xml` and declared as a workspace member:
 Blood 0.0.25 resolves `.Path` dependencies only between workspace members and
 `blood pkg add` from a Git URL fails on Windows in this toolchain, so a
@@ -172,12 +176,12 @@ writers build XML strings directly with escaping helpers rather than a DOM.
   comments/PIs, depth boundary 128/129, token/input/items/field limits,
   encodings (UTF-8 BOM, ISO-8859-1, Shift_JIS, invalid UTF-8), XML error code
   mapping, unknown roots/versions, strict RSS and Atom checks.
-- `blood bench -k bench_` on the development machine (-O3, Blood 0.0.28),
+- `blood bench -k bench_` on the development machine (-O3, Blood 0.0.29),
   generated 1000-item RSS 2.0 feed (~400 KB) and 1000-entry Atom 1.0 feed:
-  parse RSS ≈ 20-23 ms, parse Atom ≈ 12-20 ms, write RSS ≈ 1.8 ms, write Atom
-  ≈ 1.7 ms per iteration (medians vary with machine load). Extraction cost is a
-  small fraction of the XML parse cost (sangue-xml parses a 400 KB document in
-  roughly 10 ms).
+  parse RSS ≈ 17-23 ms, parse Atom ≈ 12-20 ms, write RSS ≈ 1.3-1.8 ms, write
+  Atom ≈ 1.0-1.7 ms per iteration (medians vary with machine load). Extraction
+  cost is a small fraction of the XML parse cost (sangue-xml parses a 400 KB
+  document in roughly 10-12 ms).
 
 ## Known limitations
 
